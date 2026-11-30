@@ -1,0 +1,12 @@
+/target/
+/dist/
+legacy/engine-c/build/
+legacy/engine-c/build-host/
+legacy/engine-c/third_party/*/
+!legacy/engine-c/third_party/README.md
+*.o
+*.a
+*.exe
+*.pdb
+.vscode/
+.idea/

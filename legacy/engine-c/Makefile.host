@@ -1,0 +1,115 @@
+# Vela para Windows e Linux: o motor C + o nucleo Rust num executavel so.
+#
+#   Windows (TDM-GCC/MinGW-w64):  mingw32-make -f Makefile.host
+#   Linux (gcc + libsdl2-dev):    make -f Makefile.host
+#
+# Normalmente chamado por scripts/build.ps1 / scripts/build.sh, que antes
+# baixam as dependencias (scripts/fetch-deps.*) e compilam o nucleo Rust.
+
+TP    := third_party
+ROOT  := ../..
+BUILD := build-host
+CC    := gcc
+QJS_VERSION ?= 2025-04-26
+
+# comandos de shell: cmd.exe no Windows (funciona sem Git Bash), sh no Linux
+ifeq ($(OS),Windows_NT)
+  SHELL := cmd.exe
+  winpath = $(subst /,\,$(1))
+  # "-": ignora a corrida de dois jobs criando a mesma pasta
+  MKDIR = -@if not exist "$(call winpath,$(1))" mkdir "$(call winpath,$(1))" 2>nul
+  RUN = $(call winpath,$(1))
+  RMDIR = if exist "$(call winpath,$(1))" rmdir /s /q "$(call winpath,$(1))"
+else
+  MKDIR = @mkdir -p $(1)
+  RUN = ./$(1)
+  RMDIR = rm -rf $(1)
+endif
+
+ifeq ($(OS),Windows_NT)
+  EXE      := vela.exe
+  RUST_LIB := $(ROOT)/target/x86_64-pc-windows-gnu/release/libvela_core.a
+  SDL_DIR  := $(TP)/sdl2/x86_64-w64-mingw32
+  SDL_CFLAGS := -I$(SDL_DIR)/include/SDL2 -Dmain=main
+  SDL_LIBS := $(SDL_DIR)/lib/libSDL2.a -ldinput8 -ldxguid -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 \
+              -lshell32 -lsetupapi -lversion -luuid -lcfgmgr32
+  # bibliotecas do nucleo Rust (cargo --print native-static-libs) + DPAPI/TPM
+  WINTARGETS ?= $(firstword $(wildcard $(subst \,/,$(USERPROFILE))/.cargo/registry/src/*/windows_x86_64_gnu-0.52.*/lib))
+  SYS_LIBS := -L"$(WINTARGETS)" -lwindows.0.52.0 -lbcrypt -ladvapi32 -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp \
+              -lsynchronization -lcrypt32 -lncrypt
+  # -mwindows: sem console (use --console para ver o log)
+  LDFLAGS  := -static -mwindows -Wl,--stack,16777216 -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va
+  PLAT_DEFS := -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -D__USE_MINGW_ANSI_STDIO=1
+  RC := windres
+  RES := $(BUILD)/vela_res.o
+else
+  EXE      := vela
+  RUST_LIB := $(ROOT)/target/release/libvela_core.a
+  SDL_CFLAGS := $(shell sdl2-config --cflags)
+  SDL_LIBS := $(shell sdl2-config --libs)
+  SYS_LIBS := -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc
+  LDFLAGS  :=
+  PLAT_DEFS := -D_GNU_SOURCE
+  RES :=
+endif
+
+OPT      ?= -O2
+WARN     := -Wall -Wno-unused-function -Wno-unused-variable -Wno-unknown-pragmas -Wno-format-truncation -Wno-stringop-truncation
+INC      := -Ihost -Iinclude -I$(ROOT)/crates/vela-ffi/include -I$(TP)/bearssl/inc -I$(TP)/quickjs -I$(TP)/stb \
+            -I$(TP)/nanosvg -I$(TP)/brotli/c/include
+# -ffile-prefix-map: o binario nao leva caminhos deste PC
+PREFIX_MAP := -ffile-prefix-map=$(CURDIR)=vela
+CFLAGS   := $(OPT) -std=gnu11 -DVELA_HOST $(PLAT_DEFS) $(INC) -fno-strict-aliasing $(PREFIX_MAP)
+TPFLAGS  := $(OPT) -std=gnu11 $(PLAT_DEFS) -w $(PREFIX_MAP)
+
+ENGINE_SRC := $(wildcard src/*/*.c) generated/certs.c
+HOST_SRC   := host/host_sys.c host/host_gfx.c host/host_fonts.c
+BEARSSL_SRC := $(wildcard $(TP)/bearssl/src/*.c $(TP)/bearssl/src/*/*.c)
+QJS_SRC    := $(addprefix $(TP)/quickjs/,quickjs.c libregexp.c libunicode.c cutils.c dtoa.c)
+BROTLI_SRC := $(wildcard $(TP)/brotli/c/common/*.c $(TP)/brotli/c/dec/*.c)
+
+OBJ := $(patsubst %.c,$(BUILD)/%.o,$(ENGINE_SRC) $(HOST_SRC)) $(BUILD)/host/host_app.o $(BUILD)/prelude_js.o
+TPOBJ := $(patsubst $(TP)/%.c,$(BUILD)/tp/%.o,$(BEARSSL_SRC) $(QJS_SRC) $(BROTLI_SRC))
+
+.PHONY: all clean
+all: $(BUILD)/$(EXE)
+
+$(BUILD)/$(EXE): $(OBJ) $(TPOBJ) $(RES) $(RUST_LIB)
+	$(CC) -o $@ $(OBJ) $(TPOBJ) $(RES) $(RUST_LIB) $(SDL_LIBS) $(SYS_LIBS) $(LDFLAGS) -lm
+
+# motor (com avisos) e camada de plataforma
+$(BUILD)/%.o: %.c include/vela.h host/pulsar.h
+	$(call MKDIR,$(dir $@))
+	$(CC) $(CFLAGS) $(WARN) -c $< -o $@
+
+$(BUILD)/host/host_app.o: host/host_app.c host/pulsar.h
+	$(call MKDIR,$(dir $@))
+	$(CC) $(CFLAGS) $(WARN) $(SDL_CFLAGS) -DSDL_MAIN_HANDLED -c $< -o $@
+
+# terceiros (sem avisos)
+$(BUILD)/tp/bearssl/%.o: $(TP)/bearssl/%.c
+	$(call MKDIR,$(dir $@))
+	$(CC) $(TPFLAGS) -I$(TP)/bearssl/inc -I$(TP)/bearssl/src -c $< -o $@
+$(BUILD)/tp/quickjs/%.o: $(TP)/quickjs/%.c
+	$(call MKDIR,$(dir $@))
+	$(CC) $(TPFLAGS) -D_GNU_SOURCE -DCONFIG_VERSION=\"$(QJS_VERSION)\" -c $< -o $@
+$(BUILD)/tp/brotli/%.o: $(TP)/brotli/%.c
+	$(call MKDIR,$(dir $@))
+	$(CC) $(TPFLAGS) -I$(TP)/brotli/c/include -c $< -o $@
+
+# prelude.js embutido (terminado em NUL: JS_Eval exige)
+$(BUILD)/embed$(if $(filter Windows_NT,$(OS)),.exe,): host/embed.c
+	$(call MKDIR,$(BUILD))
+	$(CC) -O1 -o $@ $<
+$(BUILD)/prelude_js.c: src/js/prelude.js $(BUILD)/embed$(if $(filter Windows_NT,$(OS)),.exe,)
+	$(call RUN,$(BUILD)/embed) src/js/prelude.js $@ vela_prelude
+$(BUILD)/prelude_js.o: $(BUILD)/prelude_js.c
+	$(CC) -O1 -c $< -o $@
+
+# icone e versao do .exe
+$(BUILD)/vela_res.o: host/vela.rc host/vela.ico
+	$(call MKDIR,$(BUILD))
+	$(RC) -I host host/vela.rc -O coff -o $@
+
+clean:
+	$(call RMDIR,$(BUILD))

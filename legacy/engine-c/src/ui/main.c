@@ -9,6 +9,10 @@
  * Toda navegacao pedida durante um script (location.href = ...) e adiada
  * para o laco, pois o runtime do JS e destruido ao trocar de pagina. */
 #include "vela.h"
+#include <time.h>
+#if defined(VELA_HOST) && defined(_WIN32)
+#include <windows.h>
+#endif
 
 #define TOP 56
 #define SCROLLBAR 10
@@ -17,6 +21,19 @@
 #define MAX_SCRIPTS 80
 
 static App app;
+#ifdef VELA_HOST
+static const char* host_start_url = NULL;
+static const char* host_shot = NULL;          /* --captura: salva a tela e sai */
+static u64 host_shot_wait = 25000;
+static int host_private = 0;
+int host_save_bmp(App* a, const char* path);
+static void host_console(void){
+#ifdef _WIN32
+    if(!AttachConsole((unsigned long)-1)) AllocConsole();
+    freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr);
+#endif
+}
+#endif
 static DList dl;
 static char addr[URLMAX] = "";          /* texto da barra de endereco */
 static int addr_n = 0, addr_cur = 0, editing = 0, addr_all = 0;   /* addr_all: tudo selecionado */
@@ -50,10 +67,59 @@ void vela_set_url(const char* u){
     snprintf(shown, sizeof shown, "%s", u);
     if(!editing){ snprintf(addr, sizeof addr, "%s", shown); addr_n = addr_cur = (int)strlen(addr); }
 }
+/* ------------------------------------------------ historico de navegacao
+ * Gravado cifrado no perfil (vela_profile_save: chave presa ao TPM/DPAPI
+ * deste PC e usuario). Levado para outro PC, nao abre: o Vela de la bloqueia
+ * o perfil e comeca um novo. No Pulsar (sem perfil em disco) fica so na sessao. */
+#define HLOG 500
+static struct { u64 t; char* url; char* title; } hlog[HLOG];
+static int nhlog = 0;
+static int core_status = 0;                 /* VELA_INIT_* */
+
+static void hlog_save(void){
+    Buf b = {0};
+    for(int i = 0; i < nhlog; i++) buf_printf(&b, "%llu\t%s\t%s\n", (unsigned long long)hlog[i].t, hlog[i].url, hlog[i].title ? hlog[i].title : "");
+    vela_profile_save("historico", (const unsigned char*)(b.p ? b.p : ""), (size_t)b.n);
+    if(b.p) memset(b.p, 0, (size_t)b.cap);
+    buf_free(&b);
+}
+static void hlog_load(void){
+    size_t n = 0;
+    unsigned char* d = vela_profile_load("historico", &n);
+    if(!d) return;
+    char* s = (char*)malloc(n + 1); memcpy(s, d, n); s[n] = 0;
+    vela_buffer_free(d, n);
+    for(char* line = strtok(s, "\n"); line && nhlog < HLOG; line = strtok(NULL, "\n")){
+        char* a = strchr(line, '\t'); if(!a) continue; *a++ = 0;
+        char* b = strchr(a, '\t'); if(b) *b++ = 0;
+        hlog[nhlog].t = strtoull(line, NULL, 10);
+        hlog[nhlog].url = strdup(a); hlog[nhlog].title = b && *b ? strdup(b) : NULL;
+        nhlog++;
+    }
+    memset(s, 0, n); free(s);
+}
+static void hlog_add(const char* url){
+    if(!str_istarts(url, "http://") && !str_istarts(url, "https://")) return;
+    if(nhlog && !strcmp(hlog[nhlog - 1].url, url)) return;
+    if(nhlog == HLOG){ free(hlog[0].url); free(hlog[0].title); memmove(hlog, hlog + 1, sizeof(hlog[0]) * (HLOG - 1)); nhlog--; }
+    hlog[nhlog].t = sys_rtc(); hlog[nhlog].url = strdup(url); hlog[nhlog].title = NULL;
+    nhlog++;
+    hlog_save();
+}
+static void hlog_clear(void){
+    for(int i = 0; i < nhlog; i++){ free(hlog[i].url); free(hlog[i].title); }
+    nhlog = 0;
+    hlog_save();
+}
+
 void vela_title_changed(void){
-    char t[64];
-    if(doc && doc->title[0]) snprintf(t, sizeof t, "Vela: %s", doc->title); else snprintf(t, sizeof t, "Vela");
+    char t[160];
+    if(doc && doc->title[0]) snprintf(t, sizeof t, "%s - Vela", doc->title); else snprintf(t, sizeof t, "Vela");
     app_title(&app, t);
+    if(doc && doc->title[0] && nhlog && !strcmp(hlog[nhlog - 1].url, shown) && !hlog[nhlog - 1].title){
+        hlog[nhlog - 1].title = strdup(doc->title);
+        hlog_save();
+    }
 }
 void vela_scroll_to(i32 y){
     i32 maxs = dl.height - view_h; if(maxs < 0) maxs = 0;
@@ -202,6 +268,7 @@ static void request_styles(void){
         snprintf(e->url, URLMAX, "%s", u);
         CssReq* q = (CssReq*)calloc(1, sizeof *q);
         Req* r = req_new(u, 0); q->rq = *r; free(r); q->rq.f.url = q->rq.url;
+        q->rq.rtype = VELA_RT_STYLESHEET;
         q->rq.task.run = css_run; q->rq.task.done = css_done;
         q->idx = nsheet_cache; q->gen = page_gen;
         nsheet_cache++; css_pending++;
@@ -264,6 +331,7 @@ static ScriptReq* script_request(const char* u){
     if(sc.npre >= MAX_SCRIPTS) return NULL;
     ScriptReq* q = (ScriptReq*)calloc(1, sizeof *q);
     Req* r = req_new(u, 0); q->rq = *r; free(r); q->rq.f.url = q->rq.url;
+    q->rq.rtype = VELA_RT_SCRIPT;
     q->rq.task.done = script_done;
     sc.pre[sc.npre++] = q;
     net_submit(&q->rq);
@@ -465,6 +533,7 @@ static void html_done(Task* t){
     char final[URLMAX];
     snprintf(final, sizeof final, "%s%s", r->url, hash ? hash : "");
     vela_set_url(final);
+    hlog_add(final);
     int is_html = str_icontains(r->ctype, "html") || (!r->ctype[0] && r->len && memchr(r->body, '<', (size_t)(r->len < 512 ? r->len : 512)));
     if(!is_html){
         Buf b = {0};
@@ -499,9 +568,70 @@ static void html_done(Task* t){
     else first_paint();
 }
 
+static void esc_html(Buf* b, const char* s){
+    for(; *s; s++){
+        if(*s == '<') buf_puts(b, "&lt;"); else if(*s == '>') buf_puts(b, "&gt;");
+        else if(*s == '&') buf_puts(b, "&amp;"); else if(*s == '"') buf_puts(b, "&quot;"); else buf_putc(b, *s);
+    }
+}
+
+/* paginas internas: vela:historico, vela:sobre */
+static int internal_page(const char* url){
+    if(!str_istarts(url, "vela:")) return 0;
+    if(!strcmp(url, "vela:limpar-historico")){ hlog_clear(); url = "vela:historico"; }
+    Buf b = {0};
+    buf_puts(&b, "<html><head><title>");
+    const char* css = "<style>body{font-family:sans-serif;margin:0;background:#f6f6f8;color:#1c1c1e}"
+        ".c{max-width:860px;margin:36px auto;padding:24px 32px;background:white;border:1px solid #e2e2e7;border-radius:12px}"
+        "h1{font-size:24px;margin:0 0 6px}p.s{color:#6e6e73;margin:0 0 18px}a{color:#1a73e8;text-decoration:none}"
+        "li{margin:6px 0;list-style:none}span.t{color:#8e8e93;font-size:12px;display:inline-block;width:150px}"
+        "td{padding:6px 12px 6px 0;vertical-align:top}td.k{color:#6e6e73;width:220px}</style>";
+    if(!strcmp(url, "vela:historico")){
+        buf_puts(&b, "Histórico</title>"); buf_puts(&b, css);
+        buf_puts(&b, "</head><body><div class=\"c\"><h1>Histórico</h1><p class=\"s\">Guardado cifrado neste PC (preso ao TPM/DPAPI). "
+                     "Copiado para outro PC, não abre. <a href=\"vela:limpar-historico\">Limpar histórico</a></p><ul style=\"padding:0\">");
+        if(!nhlog) buf_puts(&b, "<li>Nenhuma página visitada ainda.</li>");
+        for(int i = nhlog - 1; i >= 0; i--){
+            time_t tt = (time_t)hlog[i].t; struct tm* tm = localtime(&tt);
+            char ts[40]; if(tm) strftime(ts, sizeof ts, "%d/%m/%Y %H:%M", tm); else ts[0] = 0;
+            buf_puts(&b, "<li><span class=\"t\">"); buf_puts(&b, ts); buf_puts(&b, "</span><a href=\"");
+            esc_html(&b, hlog[i].url); buf_puts(&b, "\">"); esc_html(&b, hlog[i].title ? hlog[i].title : hlog[i].url);
+            buf_puts(&b, "</a></li>");
+        }
+        buf_puts(&b, "</ul></div></body></html>");
+    } else if(!strcmp(url, "vela:sobre")){
+        buf_puts(&b, "Sobre o Vela</title>"); buf_puts(&b, css);
+        buf_puts(&b, "</head><body><div class=\"c\"><h1>Vela</h1><p class=\"s\">Navegador com bloqueio de rastreadores e cookies de sessão protegidos.</p><table>");
+        buf_printf(&b, "<tr><td class=\"k\">Rastreadores bloqueados</td><td>%lu nesta sessão</td></tr>", (unsigned long)vela_shield_blocked_count());
+        const char* st = core_status == VELA_INIT_OK ? "perfil deste PC aberto (chave presa ao TPM/DPAPI)"
+                       : core_status == VELA_INIT_FOREIGN_LOCKED ? "o perfil encontrado era de OUTRO PC ou usuário e foi bloqueado; este é um perfil novo"
+                       : core_status == VELA_INIT_MEMORY_ONLY ? "cofre do sistema indisponível: sessão só em memória"
+                       : "sessão privada (nada é gravado)";
+        buf_puts(&b, "<tr><td class=\"k\">Perfil</td><td>"); esc_html(&b, st); buf_puts(&b, "</td></tr>");
+#ifdef VELA_HOST
+        buf_puts(&b, "<tr><td class=\"k\">Pasta do perfil</td><td>"); esc_html(&b, host_profile_dir()); buf_puts(&b, "</td></tr>");
+#endif
+        buf_puts(&b, "<tr><td class=\"k\">Cookies de login</td><td>só em memória, exceto sites \"manter conectado\"</td></tr>"
+                     "<tr><td class=\"k\">Atalhos</td><td>Ctrl+L endereço, F5 recarregar, Alt+← voltar, Alt+Home início</td></tr>"
+                     "<tr><td class=\"k\">Páginas</td><td><a href=\"vela:historico\">vela:historico</a></td></tr></table></div></body></html>");
+    } else {
+        buf_free(&b);
+        return 0;
+    }
+    page_req = NULL;
+    page_teardown();
+    vela_set_url(url);
+    doc = html_parse(b.p, b.n, url);
+    buf_free(&b);
+    relayout(); vela_title_changed();
+    return 1;
+}
+
 static void load(const char* target, const char* method, const char* body, int blen, const char* ctype, int push){
     editing = 0;
     char url[URLMAX]; snprintf(url, sizeof url, "%s", target);
+    char* clean = vela_shield_clean_url(url);        /* tira utm_*, fbclid, gclid... */
+    if(clean){ snprintf(url, sizeof url, "%s", clean); vela_secret_free(clean); }
     /* mesmo documento, so muda o fragmento */
     const char* hash = strchr(url, '#');
     if(doc && hash && !body && strncmp(url, shown, (size_t)(hash - url)) == 0 && (shown[hash - url] == 0 || shown[hash - url] == '#')){
@@ -524,9 +654,11 @@ static void load(const char* target, const char* method, const char* body, int b
         app_title(&app, "Vela");
         return;
     }
+    if(internal_page(url)) return;
     vela_set_url(url);
     PageReq* q = (PageReq*)calloc(1, sizeof *q);
     Req* r = req_new(url, 0); q->rq = *r; free(r); q->rq.f.url = q->rq.url;
+    q->rq.rtype = VELA_RT_DOCUMENT;
     q->rq.gen = 0;                                  /* a pagina em si nao e cancelada pela fila */
     q->rq.task.done = html_done;
     q->nav = nav_seq; q->push = push;
@@ -554,7 +686,7 @@ static void do_pending(void){
         char* body = pend.body; int blen = pend.blen; pend.body = NULL;
         char ctype[96]; snprintf(ctype, sizeof ctype, "%s", pend.ctype);
         if(!strcmp(u, "vela:back")) go_back();
-        else if(str_istarts(u, "http://") || str_istarts(u, "https://") || str_istarts(u, "about:"))
+        else if(str_istarts(u, "http://") || str_istarts(u, "https://") || str_istarts(u, "about:") || str_istarts(u, "vela:"))
             load(u, method, body, blen, ctype[0] ? ctype : NULL, 1);
         else { char m[300]; snprintf(m, sizeof m, "Endereço não suportado: %s", u); vela_status(m); }
         free(body);
@@ -773,7 +905,11 @@ static void draw_start(Fb* fb, const Theme* th){
     text_center(fb, &FONT_TITLE, rect(0, top + 166, app.w, 30), "Vela", th->text);
     text_center(fb, &FONT_UI, rect(0, top + 202, app.w, 20), "Digite um endereço ou uma pesquisa e pressione Enter.", th->text2);
     text_center(fb, &FONT_SMALL, rect(0, top + 232, app.w, 18), "Ex.: wikipedia.org,  news.ycombinator.com,  github.com", th->text3);
+#ifdef VELA_HOST
+    text_center(fb, &FONT_SMALL, rect(0, top + 252, app.w, 18), "vela:historico  -  vela:sobre  -  Ctrl+L endereço, F5 recarregar, Alt+← voltar", th->text3);
+#else
     text_center(fb, &FONT_SMALL, rect(0, top + 252, app.w, 18), "Servidor local: no host, rode  python3 -m http.server 8080  e abra 10.0.2.2:8080", th->text3);
+#endif
 }
 
 /* balao no canto inferior esquerdo: link sob o mouse ou aviso */
@@ -866,6 +1002,20 @@ static void draw(i32 mx, i32 my){
 /* ---------------------------------------------------------------- laco */
 static void vela_main(void){
     app_init(&app, 7, "Vela", 900, 620);
+    /* nucleo Rust; o Pulsar ainda nao tem cofre de chaves no kernel, entao o
+     * perfil e efemero (cookies cifrados, so em memoria) */
+    vela_core_harden();                              /* Linux/Windows: protege contra leitura de memoria; no Pulsar nao faz nada */
+#ifdef VELA_HOST
+    core_status = vela_core_init(host_private ? NULL : host_profile_dir());
+    if(host_private) core_status = -2;
+#else
+    core_status = vela_core_init(NULL);
+#endif
+    if(core_status == -1) printf("[vela] nucleo Rust nao iniciou (sem entropia?)\n");
+    if(core_status == VELA_INIT_FOREIGN_LOCKED)
+        vela_status("Perfil de outro PC/usuário bloqueado: cookies e histórico dele não foram abertos.");
+    if(core_status == VELA_INIT_MEMORY_ONLY) vela_status("Cofre do sistema indisponível: esta sessão fica só em memória.");
+    hlog_load();
     css_init();
     work_init();
     view_w = app.w - SCROLLBAR; view_h = app.h - TOP;
@@ -873,8 +1023,12 @@ static void vela_main(void){
     i32 lw = app.w, lh = app.h;
     draw(-1, -1);
     WmEvent e = app_commit(&app);
+#ifdef VELA_HOST
+    if(host_start_url){ char u[URLMAX]; url_from_input(host_start_url, u, sizeof u); vela_navigate(u, NULL, NULL, 0, NULL); }
+    u64 shot_t0 = sys_time_ms(), idle_since = 0;
+#endif
     for(;;){
-        if(e.close) sys_exit();
+        if(e.close){ vela_core_shutdown(); sys_exit(); }
         int dirty = e.changed, go = 0, user = 0, urgent = 0;   /* urgent: clique/tecla (pode ter mudado o DOM) */
         if(e.changed) page_dirty = 1;
         if(app.w != lw || app.h != lh){ lw = app.w; lh = app.h; if(doc) need_layout = 1; dirty = 1; page_dirty = 1; }
@@ -988,6 +1142,21 @@ static void vela_main(void){
         if(page_req || work_busy() || css_pending) busy = 1;
         if(loading != was_loading) dirty = 1;
         if(page_dirty) dirty = 1;
+#ifdef VELA_HOST
+        /* modo captura (testes): pagina carregada e parada por 1,5 s, ou estourou o tempo */
+        if(host_shot){
+            u64 now = sys_time_ms();
+            int settled = doc && !loading && !page_req && !pend.on;
+            if(!settled) idle_since = 0; else if(!idle_since) idle_since = now;
+            if((settled && now - idle_since > 1500) || now - shot_t0 > host_shot_wait){
+                draw(-1, -1); app_commit(&app);
+                int ok = host_save_bmp(&app, host_shot) == 0;
+                printf("[vela] captura %s: %s (%s)\n", ok ? "salva" : "FALHOU", host_shot, settled ? "pagina carregada" : "tempo esgotado");
+                vela_core_shutdown();
+                exit(ok ? 0 : 1);
+            }
+        }
+#endif
         if(dirty){ draw(e.mx, e.my); e = app_commit(&app); }
         else if(busy){ sys_sleep(2); e = app_peek(&app); }
         else if(next >= 0 && next < 250){ sys_sleep((u64)(next < 30 ? next : 30)); e = app_peek(&app); }
@@ -997,6 +1166,7 @@ static void vela_main(void){
 
 /* troca para uma pilha propria de 1 MiB: o QuickJS e o layout recursivo
  * precisam de mais que os 256 KiB que o loader mapeia */
+#ifndef VELA_HOST
 static u8 big_stack[1 << 20] __attribute__((aligned(16)));
 __attribute__((naked, noreturn)) static void run_on_stack(void (*fn)(void), void* top){
 #if defined(__riscv)
@@ -1007,7 +1177,26 @@ __attribute__((naked, noreturn)) static void run_on_stack(void (*fn)(void), void
     __asm__ volatile("mov sp, x1\n br x0");
 #endif
 }
+#endif
 
+#ifdef VELA_HOST
+/* Windows/Linux:  vela [endereco] [--privado] [--console] [--captura arquivo.bmp] [--espera ms] */
+static void host_main(void* arg){ (void)arg; vela_main(); }
+int main(int argc, char** argv){
+    for(int i = 1; i < argc; i++){
+        if(!strcmp(argv[i], "--privado")) host_private = 1;
+        else if(!strcmp(argv[i], "--console")) host_console();
+        else if(!strcmp(argv[i], "--captura") && i + 1 < argc) host_shot = argv[++i];
+        else if(!strcmp(argv[i], "--espera") && i + 1 < argc) host_shot_wait = (u64)atoi(argv[++i]);
+        else if(argv[i][0] != '-') host_start_url = argv[i];
+    }
+    if(host_shot) host_console();
+    /* pilha grande para QuickJS e layout recursivo, como no Pulsar */
+    if(thread_spawn(host_main, NULL, 16u << 20) < 0) vela_main();
+    for(;;) sys_sleep(1000);
+}
+#else
 int main(void){
     run_on_stack(vela_main, big_stack + sizeof big_stack);
 }
+#endif

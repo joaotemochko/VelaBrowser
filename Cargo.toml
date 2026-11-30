@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vela-platform",
+    "crates/vela-url",
+    "crates/vela-vault",
+    "crates/vela-cookies",
+    "crates/vela-shield",
+    "crates/vela-tabs",
+    "crates/vela-net",
+    "crates/vela-ffi",
+    "apps/vela-tool",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+authors = ["João Temochko"]
+
+[workspace.dependencies]
+vela-platform = { path = "crates/vela-platform", default-features = false }
+vela-url      = { path = "crates/vela-url" }
+vela-vault    = { path = "crates/vela-vault", default-features = false }
+vela-cookies  = { path = "crates/vela-cookies", default-features = false }
+vela-shield   = { path = "crates/vela-shield" }
+vela-net      = { path = "crates/vela-net" }
+
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
+getrandom = "0.2"
+hkdf = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+flate2 = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

@@ -1,0 +1,18 @@
+[package]
+name = "vela-vault"
+description = "Cofre do Vela: cifragem autenticada (XChaCha20-Poly1305) de segredos do perfil"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["std"]
+std = ["vela-platform/std"]
+
+[dependencies]
+vela-platform = { workspace = true }
+chacha20poly1305 = { workspace = true }
+zeroize = { workspace = true }
+hkdf = { workspace = true }
+sha2 = { workspace = true }

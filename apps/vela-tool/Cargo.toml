@@ -1,0 +1,18 @@
+[package]
+name = "vela-tool"
+description = "Ferramenta de desenvolvimento do Vela (Linux/Windows): abre sites, testa o Shield, audita a seguranca dos cookies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+vela-platform = { workspace = true, features = ["std"] }
+vela-url = { workspace = true }
+vela-cookies = { workspace = true, features = ["std"] }
+vela-shield = { workspace = true }
+vela-net = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_Debug"] }

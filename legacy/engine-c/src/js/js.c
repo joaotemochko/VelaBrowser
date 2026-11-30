@@ -371,14 +371,15 @@ ARGS(n_fetch){
 }
 ARGS(n_cookie){
     UNUSED; (void)argv;
-    Url u; Buf b = {0};
-    if(url_parse(vela_url(), &u)) cookies_get(u.host, u.path, &b);
-    JSValue r = STR(c, b.p, b.n); buf_free(&b);
+    /* document.cookie: o nucleo nunca entrega cookies HttpOnly ao JS */
+    char* v = vela_cookies_get(vela_url(), vela_url(), VELA_ACCESS_SCRIPT);
+    JSValue r = STR(c, v ? v : "", v ? (int)strlen(v) : 0);
+    vela_secret_free(v);
     return r;
 }
 ARGS(n_set_cookie){
     UNUSED; CSTR(s, 0);
-    Url u; if(s && url_parse(vela_url(), &u)) cookies_set(u.host, s);
+    if(s) vela_cookies_set(vela_url(), vela_url(), VELA_ACCESS_SCRIPT, s);
     FREE(s);
     return JS_UNDEFINED;
 }

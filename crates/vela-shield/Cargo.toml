@@ -1,0 +1,11 @@
+[package]
+name = "vela-shield"
+description = "Vela Shield: bloqueador de rastreadores e limpeza de URLs (sintaxe EasyList/uBlock)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+vela-url = { workspace = true }
+hashbrown = { workspace = true }

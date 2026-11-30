@@ -23,6 +23,13 @@
 #include <math.h>
 #include "stb_truetype.h"
 
+#ifdef VELA_HOST
+/* Windows/Linux: as fontes vem do sistema (host/host_fonts.c) */
+#define SYMBOLS   6
+#define NBUILTIN  19
+static const unsigned char* BUILTIN[NBUILTIN];
+#define BUILTIN_DATA(i) (BUILTIN[i] ? BUILTIN[i] : (BUILTIN[i] = host_font(i)))
+#else
 /* gerados pelo Makefile a partir de third_party/fonts (TTF) */
 extern const unsigned char font_sans_regular[], font_sans_bold[], font_sans_italic[], font_sans_bolditalic[],
     font_mono_regular[], font_mono_bold[], font_symbols[],
@@ -32,13 +39,17 @@ extern const unsigned char font_sans_regular[], font_sans_bold[], font_sans_ital
 
 #define SYMBOLS   6
 #define NBUILTIN  19
+#endif
 #define MAXFACES  160
 #define MAXFAMS   96
+#ifndef VELA_HOST
 static const unsigned char* const BUILTIN[NBUILTIN] = {
     font_sans_regular, font_sans_bold, font_sans_italic, font_sans_bolditalic, font_mono_regular, font_mono_bold, font_symbols,
     font_serif_regular, font_serif_bold, font_serif_italic, font_serif_bolditalic,
     font_msans_regular, font_msans_bold, font_msans_italic, font_msans_bolditalic,
     font_mserif_regular, font_mserif_bold, font_mserif_italic, font_mserif_bolditalic };
+#define BUILTIN_DATA(i) BUILTIN[i]
+#endif
 
 typedef struct {
     stbtt_fontinfo info;
@@ -97,7 +108,7 @@ static void face_metrics(Face* f){
 static int face_ok(int i){
     Face* f = &faces[i];
     if(i < NBUILTIN && f->state == 0){
-        if(stbtt_InitFont(&f->info, BUILTIN[i], stbtt_GetFontOffsetForIndex(BUILTIN[i], 0))){ f->state = 1; face_metrics(f); }
+        if(stbtt_InitFont(&f->info, BUILTIN_DATA(i), stbtt_GetFontOffsetForIndex(BUILTIN_DATA(i), 0))){ f->state = 1; face_metrics(f); }
         else f->state = 2;
     }
     return f->state == 1;
@@ -218,6 +229,7 @@ static void face_request(int i){
     Req* r = req_new(f->url, 1);
     q->rq = *r; free(r);
     q->rq.f.url = q->rq.url;
+    q->rq.rtype = VELA_RT_FONT;
     q->rq.task.run = font_run; q->rq.task.done = font_done;
     q->face = i;
     net_submit(&q->rq);

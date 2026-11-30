@@ -1,0 +1,5 @@
+[toolchain]
+channel = "stable"   # 1.87+ (usa u32::is_multiple_of)
+components = ["rustfmt", "clippy"]
+# x86_64-unknown-none: biblioteca do Vela para o Pulsar OS (sem std)
+targets = ["x86_64-unknown-none"]

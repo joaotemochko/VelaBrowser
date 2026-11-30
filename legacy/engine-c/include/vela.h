@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "pulsar.h"
+#include "vela_core.h"         /* nucleo Rust: cookies cifrados + Shield */
 
 #define URLMAX 2048
 
@@ -94,6 +95,8 @@ typedef struct Req {
     u32 gen;                        /* geracao da pagina (net_gen) */
     volatile u32 fin;               /* 1 quando a rede terminou */
     void* user; int kind;
+    int rtype;                      /* VELA_RT_* (Shield e SameSite) */
+    char top[URLMAX];               /* documento de topo da aba (terceiros) */
     struct Req* qnext;
 } Req;
 extern volatile u32 net_gen;        /* muda a cada navegacao: pedidos velhos na fila sao descartados */
@@ -103,8 +106,7 @@ void net_submit(Req* r);
 void net_wait(Req* r);
 void net_init(void);
 void resp_free(Resp* r);
-void cookies_get(const char* host, const char* path, Buf* out);
-void cookies_set(const char* host, const char* header);
+/* cookies: implementados no nucleo Rust (crates/vela-cookies), ver vela_core.h */
 int  dns_resolve(const char* name, u32* ip);
 
 /* ------------------------------------------------------------- tls.c */

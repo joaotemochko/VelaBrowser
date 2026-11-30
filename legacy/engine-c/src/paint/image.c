@@ -152,6 +152,7 @@ Image* image_get(const char* url){
     Req* r = req_new(url, 1);
     q->rq = *r; free(r);
     q->rq.f.url = q->rq.url;
+    q->rq.rtype = VELA_RT_IMAGE;
     q->rq.task.run = img_run; q->rq.task.done = img_done;
     q->im = im;
     inflight++;

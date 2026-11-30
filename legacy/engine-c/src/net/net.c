@@ -29,6 +29,16 @@ static int dns_skip_name(const u8* a, int len, int p){
     return len;
 }
 
+#ifdef VELA_HOST
+/* Windows/Linux: resolvedor do sistema (respeita hosts, DNS da rede, VPN) */
+int dns_resolve(const char* name, u32* ip){
+    if(is_ipv4(name, ip)) return 1;
+    for(int i = 0; i < dns_n; i++) if(!strcmp(dns_cache[i].name, name)){ *ip = dns_cache[i].ip; return 1; }
+    if(!host_dns_resolve(name, ip)) return 0;
+    if(dns_n < 32){ snprintf(dns_cache[dns_n].name, sizeof dns_cache[0].name, "%s", name); dns_cache[dns_n++].ip = *ip; }
+    return 1;
+}
+#else
 int dns_resolve(const char* name, u32* ip){
     if(is_ipv4(name, ip)) return 1;
     if(strcmp(name, "localhost") == 0){ *ip = 0x7F000001; return 1; }
@@ -83,83 +93,7 @@ int dns_resolve(const char* name, u32* ip){
     }
     return 0;
 }
-
-/* ------------------------------------------------------------- cookies */
-typedef struct Cookie { char domain[128]; char path[128]; char name[96]; char* value; int host_only; struct Cookie* next; } Cookie;
-static Cookie* jar = NULL;
-
-static int domain_match(const char* host, const Cookie* c){
-    if(c->host_only) return strcmp(host, c->domain) == 0;
-    int hl = (int)strlen(host), dl = (int)strlen(c->domain);
-    if(hl < dl) return 0;
-    if(strcmp(host + hl - dl, c->domain) != 0) return 0;
-    return hl == dl || host[hl - dl - 1] == '.';
-}
-
-static Mutex jar_lock = MUTEX_INIT;     /* cookies: rede e JS (document.cookie) */
-
-void cookies_get(const char* host, const char* path, Buf* out){
-    mutex_lock(&jar_lock);
-    for(Cookie* c = jar; c; c = c->next){
-        if(!domain_match(host, c)) continue;
-        if(strncmp(path, c->path, strlen(c->path)) != 0) continue;
-        if(out->n) buf_puts(out, "; ");
-        buf_printf(out, "%s=%s", c->name, c->value);
-    }
-    mutex_unlock(&jar_lock);
-}
-
-void cookies_set(const char* host, const char* h){
-    /* "nome=valor; Domain=...; Path=...; Max-Age=0 ..." */
-    const char* eq = strchr(h, '=');
-    const char* semi = strchr(h, ';');
-    if(!eq || (semi && eq > semi)) return;
-    char name[96]; int nl = (int)(eq - h);
-    while(nl > 0 && h[nl - 1] == ' ') nl--;
-    if(nl <= 0 || nl >= 96) return;
-    memcpy(name, h, (size_t)nl); name[nl] = 0;
-    const char* v = eq + 1; int vl = semi ? (int)(semi - v) : (int)strlen(v);
-    while(vl > 0 && v[vl - 1] == ' ') vl--;
-    char domain[128]; snprintf(domain, sizeof domain, "%s", host);
-    char path[128] = "/";
-    int host_only = 1, expire = 0;
-    for(const char* a = semi; a; a = strchr(a + 1, ';')){
-        const char* s = a + 1; while(*s == ' ') s++;
-        int al = 0; while(s[al] && s[al] != ';') al++;
-        if(str_istarts(s, "domain=")){
-            const char* d = s + 7; int dl = al - 7;
-            if(*d == '.'){ d++; dl--; }
-            if(dl > 0 && dl < 127){
-                char tmp[128]; memcpy(tmp, d, (size_t)dl); tmp[dl] = 0;
-                for(int i = 0; tmp[i]; i++) tmp[i] = (char)lower((u8)tmp[i]);
-                Cookie probe; snprintf(probe.domain, sizeof probe.domain, "%s", tmp); probe.host_only = 0;
-                if(domain_match(host, &probe)){ snprintf(domain, sizeof domain, "%s", tmp); host_only = 0; }
-            }
-        } else if(str_istarts(s, "path=") && al - 5 < 127){
-            snprintf(path, sizeof path, "%.*s", al - 5, s + 5);
-        } else if(str_istarts(s, "max-age=")){
-            if(atoi(s + 8) <= 0) expire = 1;
-        }
-    }
-    mutex_lock(&jar_lock);
-    Cookie** pp = &jar;
-    while(*pp){
-        Cookie* c = *pp;
-        if(strcmp(c->name, name) == 0 && strcmp(c->domain, domain) == 0 && strcmp(c->path, path) == 0){
-            *pp = c->next; free(c->value); free(c); continue;
-        }
-        pp = &c->next;
-    }
-    if(expire){ mutex_unlock(&jar_lock); return; }
-    Cookie* c = (Cookie*)calloc(1, sizeof *c);
-    snprintf(c->domain, sizeof c->domain, "%s", domain);
-    snprintf(c->path, sizeof c->path, "%s", path);
-    snprintf(c->name, sizeof c->name, "%s", name);
-    c->value = strndup(v, (size_t)vl);
-    c->host_only = host_only;
-    c->next = jar; jar = c;
-    mutex_unlock(&jar_lock);
-}
+#endif
 
 /* ---------------------------------------------------------------- HTTP */
 #define MAX_BODY (12 * 1024 * 1024)
@@ -270,7 +204,21 @@ typedef struct {
     Buf in; int hdr_end, clen, chunked, keep;
     u64 t0, t_act;
 } Job;
-static Job* g_jobs; static int g_active;      /* (so a thread de rede) */
+static Job* g_jobs; static int g_active;
+
+/* ------------------------------------------------------------- cookies
+ * O pote de cookies mora no nucleo Rust (crates/vela-cookies): valores
+ * cifrados com XChaCha20-Poly1305, HttpOnly/Secure/SameSite, particao de
+ * terceiros por site. Aqui so se decide o tipo de acesso do pedido. */
+static int job_access(const Job* j){
+    int a = j->rq->rtype == VELA_RT_DOCUMENT ? VELA_ACCESS_NAVIGATION : VELA_ACCESS_SUBRESOURCE;
+    if(strcmp(j->method, "GET") && strcmp(j->method, "HEAD")) a |= VELA_ACCESS_UNSAFE_METHOD;
+    return a;
+}
+/* documento de topo: a propria URL quando e a navegacao (segue redirecionamentos) */
+static const char* job_top(const Job* j){
+    return j->rq->rtype == VELA_RT_DOCUMENT || !j->rq->top[0] ? j->cur : j->rq->top;
+}      /* (so a thread de rede) */
 
 /* outra conexao a este host ainda esta no handshake TLS? Esperar por ela
  * deixa a sessao pronta: as proximas conexoes so retomam (bem mais barato
@@ -332,16 +280,20 @@ static void job_start(Job* j){
     j->t0 = j->t_act = sys_time_ms();
     if(!url_parse(j->cur, &j->u)){ job_fail(j, "Endereço inválido: %s", j->cur); return; }
     Url* u = &j->u;
+    /* Vela Shield: rastreador nao recebe nem a conexao (vale para redirecionamentos) */
+    if(vela_shield_check(j->cur, job_top(j), j->rq->rtype)){
+        printf("[vela/shield] bloqueado %s%s\n", u->host, u->path);
+        job_fail(j, "Bloqueado pelo Vela Shield: %s", u->host);
+        return;
+    }
     buf_printf(&j->out, "%s %s HTTP/1.1\r\nHost: %s", j->method, u->path, u->host);
     if(u->port != (u->https ? 443 : 80)) buf_printf(&j->out, ":%d", u->port);
     buf_puts(&j->out, "\r\nUser-Agent: Mozilla/5.0 (Pulsar OS) Vela/1.0\r\n"
                       "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n"
                       "Accept-Language: pt-BR,pt;q=0.9,en;q=0.8\r\n"
                       "Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n");
-    Buf ck = {0};
-    cookies_get(u->host, u->path, &ck);
-    if(ck.n) buf_printf(&j->out, "Cookie: %s\r\n", ck.p);
-    buf_free(&ck);
+    char* ck = vela_cookies_get(j->cur, job_top(j), job_access(j));
+    if(ck){ buf_printf(&j->out, "Cookie: %s\r\n", ck); vela_secret_free(ck); }
     if(j->body) buf_printf(&j->out, "Content-Type: %s\r\nContent-Length: %d\r\n", j->bctype ? j->bctype : "application/x-www-form-urlencoded", j->blen);
     buf_puts(&j->out, "\r\n");
     if(j->body) buf_put(&j->out, j->body, j->blen);
@@ -401,7 +353,8 @@ static void job_finish(Job* j, int eof){
     char loc[URLMAX]; loc[0] = 0;
     header_get(p, j->hdr_end, "location", loc, sizeof loc, 0);
     char sc[1024];
-    for(int k = 0; header_get(p, j->hdr_end, "set-cookie", sc, sizeof sc, k); k++) cookies_set(j->u.host, sc);
+    for(int k = 0; header_get(p, j->hdr_end, "set-cookie", sc, sizeof sc, k); k++) vela_cookies_set(j->cur, job_top(j), job_access(j), sc);
+    memset(sc, 0, sizeof sc);
     char enc[64]; enc[0] = 0;
     header_get(p, j->hdr_end, "content-encoding", enc, sizeof enc, 0);
     int bl = j->in.n - j->hdr_end;
@@ -487,6 +440,7 @@ Req* req_new(const char* url, int prio){
     r->f.url = r->url;
     r->prio = prio ? 1 : 0;
     r->gen = __atomic_load_n(&net_gen, __ATOMIC_ACQUIRE);
+    snprintf(r->top, sizeof r->top, "%s", vela_url());      /* thread principal */
     return r;
 }
 void req_free(Req* r){ if(!r) return; resp_free(&r->f.r); free(r); }
@@ -552,6 +506,7 @@ static void net_thread(void* arg){
             }
             Job* j = &jobs[active++];
             Buf in = j->in, out = j->out;               /* reaproveita os buffers */
+            if(out.p) memset(out.p, 0, (size_t)out.cap);   /* o pedido anterior levava cookies */
             memset(j, 0, sizeof *j);
             j->in = in; j->out = out;
             j->rq = r; j->f = &r->f; j->c.sock = -1;
@@ -592,6 +547,8 @@ void net_fetch_many(Fetch* f, int n){
     for(int i = 0; i < n; i++){
         snprintf(rs[i].url, sizeof rs[i].url, "%s", f[i].url);
         rs[i].f = f[i]; rs[i].f.url = rs[i].url;
+        rs[i].rtype = VELA_RT_XHR;                 /* fetch()/XHR e scripts sincronos */
+        snprintf(rs[i].top, sizeof rs[i].top, "%s", vela_url());
         net_submit(&rs[i]);
     }
     for(int i = 0; i < n; i++){

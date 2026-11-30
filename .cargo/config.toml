@@ -1,0 +1,8 @@
+# Pulsar OS: userspace sem SSE (ponto flutuante por software), entao as
+# bibliotecas de criptografia usam as implementacoes portaveis, sem SIMD.
+[target.x86_64-unknown-none]
+rustflags = ["--cfg", "poly1305_force_soft", "--cfg", "chacha20_force_soft"]
+
+[alias]
+# biblioteca estatica do nucleo para o Pulsar OS
+pulsar = "build -p vela-ffi --no-default-features --features pulsar --target x86_64-unknown-none --release"

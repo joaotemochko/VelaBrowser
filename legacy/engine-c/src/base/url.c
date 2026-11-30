@@ -135,7 +135,7 @@ int url_resolve(const char* base, const char* ref, char* out, int cap){
  * explicitas usam http (servidores locais); o resto, https. */
 void url_from_input(const char* t, char* out, int cap){
     while(*t == ' ') t++;
-    if(str_istarts(t, "http://") || str_istarts(t, "https://") || str_istarts(t, "about:")){
+    if(str_istarts(t, "http://") || str_istarts(t, "https://") || str_istarts(t, "about:") || str_istarts(t, "vela:")){
         snprintf(out, (size_t)cap, "%s", t); return;
     }
     char host[256]; int n = 0;

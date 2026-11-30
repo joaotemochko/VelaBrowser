@@ -1,0 +1,38 @@
+[package]
+name = "vela-platform"
+description = "Camada de plataforma do Vela: relogio, entropia e cofre de chaves (Pulsar OS, Linux, Windows)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["std"]
+# Linux e Windows (biblioteca padrao do Rust)
+std = ["dep:getrandom", "dep:sha2", "zeroize/std"]
+# Pulsar OS: sem std, chama as syscalls de pulsar.h por FFI
+pulsar = []
+
+[dependencies]
+zeroize = { workspace = true }
+getrandom = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+chacha20poly1305 = { workspace = true }
+hkdf = { workspace = true }

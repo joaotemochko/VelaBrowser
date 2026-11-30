@@ -1,0 +1,26 @@
+[package]
+name = "vela-ffi"
+description = "API C do nucleo Rust do Vela (cookies cifrados, Shield) para o motor C legado"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "vela_core"
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["std"]
+# Linux/Windows: perfil em disco, chave protegida pelo SO
+std = ["vela-platform/std", "vela-vault/std", "vela-cookies/std"]
+# Pulsar OS: sem std; alocador e syscalls vem do userspace do Pulsar
+pulsar = ["vela-platform/pulsar"]
+
+[dependencies]
+vela-platform = { workspace = true }
+vela-url = { workspace = true }
+vela-vault = { workspace = true }
+vela-cookies = { workspace = true }
+vela-shield = { workspace = true }
+zeroize = { workspace = true }

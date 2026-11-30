@@ -1,0 +1,117 @@
+[Adblock Plus 2.0]
+! Title: Vela Shield - lista embutida
+! Rastreadores, analytics de terceiros e redes de anuncio amplamente conhecidos.
+! Mesma sintaxe do EasyList/EasyPrivacy: o usuario pode somar essas listas.
+! Regras so de host bloqueiam subrecursos; a pagina pedida pelo usuario
+! (documento de topo) so e bloqueada com $document.
+!
+! ---------------------------------------------------------------- analytics
+||google-analytics.com^
+||analytics.google.com^
+||googletagmanager.com^$third-party
+||googletagservices.com^
+||stats.g.doubleclick.net^
+||ssl.google-analytics.com^
+||region1.google-analytics.com^
+||hotjar.com^$third-party
+||hotjar.io^
+||mouseflow.com^
+||fullstory.com^$third-party
+||clarity.ms^
+||c.bing.com^
+||bat.bing.com^
+||mixpanel.com^$third-party
+||segment.io^
+||cdn.segment.com^
+||amplitude.com^$third-party
+||heap.io^$third-party
+||heapanalytics.com^
+||quantserve.com^
+||scorecardresearch.com^
+||chartbeat.com^
+||chartbeat.net^
+||newrelic.com^$third-party
+||nr-data.net^
+||mc.yandex.ru^
+||top-fwz1.mail.ru^
+||statcounter.com^
+||crazyegg.com^
+||optimizely.com^$third-party
+||kissmetrics.io^
+||omtrdc.net^
+||demdex.net^
+||2o7.net^
+||everesttech.net^
+||hubspot.com^$third-party,script
+||hs-analytics.net^
+||hs-banner.com^
+||snap.licdn.com^
+||px.ads.linkedin.com^
+||sentry-cdn.com^$third-party
+! ------------------------------------------------------ redes de anuncio
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||adservice.google.com^
+||pagead2.googlesyndication.com^
+||adnxs.com^
+||adsrvr.org^
+||criteo.com^
+||criteo.net^
+||taboola.com^
+||outbrain.com^
+||rubiconproject.com^
+||pubmatic.com^
+||openx.net^
+||casalemedia.com^
+||amazon-adsystem.com^
+||adform.net^
+||smartadserver.com^
+||moatads.com^
+||serving-sys.com^
+||yieldmo.com^
+||bidswitch.net^
+||mathtag.com^
+||rlcdn.com^
+||bluekai.com^
+||krxd.net^
+||exelator.com^
+||tapad.com^
+||agkn.com^
+||media.net^
+||zedo.com^
+||3lift.com^
+||sharethrough.com^
+||teads.tv^
+||adcolony.com^
+||unityads.unity3d.com^
+||ads-twitter.com^
+||static.ads-twitter.com^
+||ads.tiktok.com^
+||analytics.tiktok.com^
+! ---------------------------------------------------- pixels de redes sociais
+||connect.facebook.net^*/fbevents.js
+||connect.facebook.net^*/signals/
+||facebook.com/tr^
+||facebook.com/tr/
+||pixel.facebook.com^
+||ct.pinterest.com^
+||analytics.twitter.com^
+||t.co/i/adsct
+||sc-static.net/scevent.min.js
+||tr.snapchat.com^
+||px.srvcs.tumblr.com^
+! ------------------------------------------------------- impressao digital
+||fingerprintjs.com^$third-party
+||fpjs.io^
+||cdn.fingerprint.com^
+||iovation.com^$third-party
+! ----------------------------------------------------- caminhos genericos
+/google-analytics.js
+/gtag/js?id=
+/analytics.js$script,third-party
+/pixel.gif?$image,third-party
+/beacon.js$third-party
+/collect?v=$third-party
+! ---------------------------------------------------------------- excecoes
+! (conserto de sites: @@regra$domain=site.com libera um recurso necessario)

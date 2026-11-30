@@ -1,0 +1,17 @@
+[package]
+name = "vela-cookies"
+description = "Pote de cookies do Vela: RFC 6265bis, valores cifrados, isolamento por site"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["std"]
+std = ["vela-platform/std", "vela-vault/std"]
+
+[dependencies]
+vela-platform = { workspace = true }
+vela-vault = { workspace = true }
+vela-url = { workspace = true }
+zeroize = { workspace = true }

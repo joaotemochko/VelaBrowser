@@ -1,0 +1,10 @@
+# Dependencias do motor do Vela (baixadas por fetch-deps.ps1 / fetch-deps.sh)
+# nome         plataforma  tipo  sha256                                                            destino (em legacy/engine-c/third_party)  url
+bearssl        all         tgz   6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14  bearssl              https://bearssl.org/bearssl-0.6.tar.gz
+quickjs        all         txz   2f20074c25166ef6f781f381c50d57b502cb85d470d639abccebbef7954c83bf  quickjs              https://bellard.org/quickjs/quickjs-2025-04-26.tar.xz
+brotli         all         tgz   e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff  brotli               https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz
+sdl2           windows     tgz   a7763f9439ea25685b053e9257dac1eac012e5cd0824f1a801b27b1d92ebe321  sdl2                 https://github.com/libsdl-org/SDL/releases/download/release-2.30.10/SDL2-devel-2.30.10-mingw.tar.gz
+stb_image      all         file  dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020  stb/stb_image.h      https://raw.githubusercontent.com/nothings/stb/6b5799bae8a1fe3792691ef4b72ae26434c3e799/stb_image.h
+stb_truetype   all         file  428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f  stb/stb_truetype.h   https://raw.githubusercontent.com/nothings/stb/6b5799bae8a1fe3792691ef4b72ae26434c3e799/stb_truetype.h
+nanosvg        all         file  e34fd5d084be106cea972d19ce5d27fd96d17ba89f8d06bdceee058420c8b2b0  nanosvg/nanosvg.h    https://raw.githubusercontent.com/memononen/nanosvg/239e102ec2c691f2902e20ace2ed36ee4a35cfe6/src/nanosvg.h
+nanosvgrast    all         file  79a9c5f4db19debf9f3a648a1589e96d92854f245a5cb4f3d823f263785234d8  nanosvg/nanosvgrast.h https://raw.githubusercontent.com/memononen/nanosvg/239e102ec2c691f2902e20ace2ed36ee4a35cfe6/src/nanosvgrast.h

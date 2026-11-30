@@ -1,0 +1,9 @@
+[package]
+name = "vela-url"
+description = "URLs e sites (dominio registravel / eTLD+1) do Vela"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
