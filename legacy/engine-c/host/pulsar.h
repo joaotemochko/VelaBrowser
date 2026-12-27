@@ -70,7 +70,9 @@ int  utf8_encode(u32 cp, char* out);
 
 /* -------------------------------------------------------------- janela */
 enum {
-    KEY_ESC = 1, KEY_BACKSPACE = 14, KEY_TAB = 15, KEY_ENTER = 28, KEY_A = 30, KEY_SPACE = 57,
+    KEY_ESC = 1, KEY_1 = 2, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9, KEY_0,
+    KEY_BACKSPACE = 14, KEY_TAB = 15, KEY_W = 17, KEY_R = 19, KEY_T = 20, KEY_ENTER = 28, KEY_A = 30,
+    KEY_L = 38, KEY_V = 47, KEY_SPACE = 57,
     KEY_KPENTER = 96, KEY_HOME = 102, KEY_UP = 103, KEY_PGUP = 104, KEY_LEFT = 105, KEY_RIGHT = 106,
     KEY_END = 107, KEY_DOWN = 108, KEY_PGDN = 109, KEY_DELETE = 111
 };
@@ -129,4 +131,5 @@ void mutex_unlock(Mutex* m);
 const unsigned char* host_font(int slot);          /* fontes do sistema (font.c) */
 const char* host_profile_dir(void);                /* perfil do usuario */
 void host_message(const char* title, const char* text);
+void host_crash_handler(void);                     /* falhas vao para o log com a pilha */
 #endif

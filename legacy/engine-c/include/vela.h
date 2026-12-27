@@ -16,7 +16,7 @@
 #include "pulsar.h"
 #include "vela_core.h"         /* nucleo Rust: cookies cifrados + Shield */
 
-#define URLMAX 2048
+#define URLMAX 8192          /* URLs reais passam de 2 KB (ex.: bundles "concat" do Reddit) */
 
 /* ------------------------------------------------------------ util.c */
 typedef struct ArenaChunk ArenaChunk;
@@ -121,7 +121,7 @@ const char* tls_error_text(int code);
 
 /* ------------------------------------------------------------- dom.c */
 enum { N_ELEM = 1, N_TEXT = 3, N_COMMENT = 8, N_DOC = 9, N_FRAG = 11 };
-enum { NF_SCRIPT_DONE = 1, NF_JS_INSERTED = 2, NF_SHEET_TRIED = 4, NF_SHEET_DUP = 8, NF_PSEUDO = 16 };
+enum { NF_SCRIPT_DONE = 1, NF_JS_INSERTED = 2, NF_SHEET_TRIED = 4, NF_SHEET_DUP = 8, NF_PSEUDO = 16, NF_IMG_EVENT = 32 };
 typedef struct { const char* name; const char* value; } Attr;
 typedef struct Style Style;
 typedef struct Node Node;
@@ -138,6 +138,7 @@ struct Node {
     i32   bx, by, bw, bh;               /* caixa da borda no ultimo layout */
     u32   mgen; i32 mmin, mmax;         /* cache de medidas (min/max-content) */
     u32   lgen;                         /* passo de layout que preencheu bx..bh */
+    i32   defh; u32 defh_gen;           /* altura de conteudo definida neste passo (height: N% dos filhos) */
     char* value;                        /* <input>/<textarea>: valor atual */
     int   checked;
     struct Image* img;
@@ -234,7 +235,17 @@ struct Style {
     i16 flex_grow, flex_shrink;               /* x100 */
     i16 order, z_index;
     const char* grid_cols;                    /* grid-template-columns cru */
-    i16 grid_span;                            /* grid-column: 1 / -1 -> -1 */
+    i16 grid_span;                            /* (legado) */
+    const char* grid_rows;                    /* grid-template-rows cru */
+    const char* grid_areas;                   /* grid-template-areas cru */
+    const char* grid_acols, *grid_arows;      /* grid-auto-columns / -rows */
+    const char* grid_cs, *grid_ce;            /* grid-column ("a / b") ou -start / -end */
+    const char* grid_rs, *grid_re;            /* grid-row idem */
+    const char* grid_area;                    /* grid-area: nome */
+    u8  grid_flow;                            /* bit0 column, bit1 dense */
+    u8  justify_items, justify_self;          /* AI_*; justify_self 255 = auto */
+    u16 aspect;                               /* aspect-ratio x1000 (0 = auto) */
+    u8  object_fit;                           /* 0 fill, 1 cover, 2 contain, 3 none, 4 scale-down */
     i16 opacity;                              /* 0..255 */
     i16 indent, letter_spacing;
     VarScope* vars;                           /* propriedades --custom */
@@ -255,6 +266,7 @@ u32    css_parse_color(const char* s, int n, int* ok);
 int    css_match_list(Node* el, const char* selector);   /* -1 seletor invalido */
 int    css_query(Node* root, const char* selector, Node** out, int max);
 int    css_media_ok(const char* q, int n);
+int    css_supports(const char* cond, int n);       /* @supports / CSS.supports() */
 void   css_computed(Node* n, const char* prop, Buf* out);
 extern Arena frame_arena;                     /* estilos + layout: refeito a cada passo */
 extern i32 css_vw, css_vh;
@@ -284,12 +296,21 @@ typedef struct Image {
     u32* px;                   /* ARGB */
     int  state;                /* 0 pendente, 1 ok, 2 erro */
     int  orphan;               /* pagina trocada com a imagem em voo: liberar na entrega */
+    struct ImageSet* set;      /* conjunto (aba) dono da imagem; NULL se orfa */
     struct Image* next;
 } Image;
 Image* image_get(const char* url);            /* entra na fila se novo */
 int    image_pump(void);                      /* 1 se alguma imagem chegou desde a ultima chamada */
 int    image_pending(void);
 void   image_reset(void);
+/* um conjunto de imagens por aba: so o ativo recebe image_get/pending/pump */
+typedef struct ImageSet ImageSet;
+ImageSet* image_set_new(void);
+ImageSet* image_set_swap(ImageSet* s);      /* torna `s` o ativo; devolve o anterior */
+void      image_set_free(ImageSet* s);      /* libera as imagens (as em voo ficam orfas) */
+size_t    image_set_bytes(ImageSet* s);     /* memoria de pixels do conjunto (NULL = ativo) */
+void      image_retry_failed(void);
+u32       image_finished(void);            /* conta imagens terminadas (ok ou erro) no conjunto ativo */
 void   image_draw(Fb* fb, Image* im, Rect dst, u8 alpha, int cover);
 void   image_draw_tiled(Fb* fb, Image* im, Rect box, i32 ox, i32 oy, i32 tw, i32 th, int rep, u8 alpha, int mask, u32 color);
 Image* image_svg_inline(const char* key, const char* svg, int len, u32 color);
@@ -327,6 +348,7 @@ int  js_enabled(void);
 void js_run_script(const char* src, int len, const char* name, Node* script);
 void js_run_module(const char* src, int len, const char* name, Node* script);
 void js_set_importmap(const char* json);
+int  js_data_url(const char* url, Buf* out);   /* data:[tipo][;base64],... -> conteudo */
 void js_fire_loaded(void);                    /* DOMContentLoaded + load */
 int  js_dispatch(Node* target, const char* type, i32 x, i32 y);  /* 1 = preventDefault */
 int  js_tick(u64 now);                        /* roda timers; ret ms ate o proximo (-1 nenhum) */
@@ -335,9 +357,14 @@ void js_fire(Node* target, const char* type);  /* evento simples (load/error), s
 int  js_key(Node* target, const char* key, int keycode);   /* keydown; 1 = preventDefault */
 Node* js_next_script(void);                    /* <script> inserido pelo JS, a executar */
 extern char js_status[160];                   /* ultima mensagem (alert/erro) */
+typedef struct JsState JsState;                /* runtime de uma aba (troca de abas) */
+JsState* js_state_save(void);                  /* tira o runtime ativo do modulo */
+void     js_state_restore(JsState* s);         /* devolve um runtime salvo (e libera `s`) */
+void     js_state_free(JsState* s);
 
 /* ------------------------------------------------- main.c (navegacao) */
 void vela_navigate(const char* url, const char* method, const char* body, int body_len, const char* ctype);
+void vela_open_tab(const char* url, int background);   /* window.open, target=_blank, Ctrl+clique */
 void vela_status(const char* msg);
 const char* vela_url(void);                   /* URL da pagina exibida */
 void vela_set_url(const char* url);           /* history.pushState */

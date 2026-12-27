@@ -126,6 +126,7 @@ static int translate(App* a, SDL_Event* s, WmEvent* e){
     case SDL_MOUSEBUTTONDOWN:
         h->mx = s->button.x; h->my = s->button.y;
         if(s->button.button == SDL_BUTTON_LEFT) e->click = 1;
+        else if(s->button.button == SDL_BUTTON_MIDDLE){ e->click = 1; e->mods = MOD_CTRL; }       /* meio = Ctrl+clique (aba nova / fechar aba) */
         else if(s->button.button == SDL_BUTTON_X1){ e->key = KEY_BACKSPACE; e->mods = MOD_ALT; }   /* botao "voltar" do mouse */
         else return 0;
         break;
@@ -135,8 +136,7 @@ static int translate(App* a, SDL_Event* s, WmEvent* e){
         int m = mods_now();
         SDL_Keycode k = s->key.keysym.sym;
         if(k == SDLK_F5 || ((m & MOD_CTRL) && k == SDLK_r)){ e->menu = APP_MENU_RELOAD; break; }
-        if((m & MOD_CTRL) && (k == SDLK_l)) { e->click = 1; h->mx = 140; h->my = 28; break; }   /* foca a barra de endereco */
-        if(k == SDLK_F6){ e->click = 1; h->mx = 140; h->my = 28; break; }
+        if(k == SDLK_F6){ e->key = KEY_L; e->mods = MOD_CTRL; break; }                    /* foca a barra de endereco */
         if((m & MOD_CTRL) && k == SDLK_v){
             char* t = SDL_GetClipboardText();
             if(t){ push_text(h, t); SDL_free(t); }
@@ -145,6 +145,13 @@ static int translate(App* a, SDL_Event* s, WmEvent* e){
         if((m & MOD_ALT) && k == SDLK_LEFT){ e->key = KEY_BACKSPACE; e->mods = MOD_ALT; break; }
         if((m & MOD_ALT) && k == SDLK_HOME){ e->menu = APP_MENU_CLEAR; break; }
         int key = keymap(k);
+        if(!key && (m & MOD_CTRL)){
+            /* atalhos Ctrl+letra/numero: codigo evdev (no Pulsar ja chega assim) */
+            static const u8 LET[26] = { 30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44 };
+            if(k >= SDLK_a && k <= SDLK_z) key = LET[k - SDLK_a];
+            else if(k >= SDLK_1 && k <= SDLK_9) key = KEY_1 + (int)(k - SDLK_1);
+            else if(k == SDLK_0) key = KEY_0;
+        }
         if(!key) return 0;                       /* letras chegam por SDL_TEXTINPUT */
         e->key = key; e->mods = m;
         break;

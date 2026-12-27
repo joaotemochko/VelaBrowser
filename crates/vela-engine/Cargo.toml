@@ -1,0 +1,23 @@
+[package]
+name = "vela-engine"
+description = "Motor de paginas do Vela: HTML, CSS, layout, pintura, imagens, fontes e JavaScript (QuickJS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+vela-net = { workspace = true }
+vela-shield = { workspace = true }
+vela-url = { workspace = true }
+flate2 = { workspace = true }
+getrandom = { workspace = true }
+brotli-decompressor = "4"
+ab_glyph = "0.2"
+# so para ler o kerning (GPOS/kern); ja vem com o ab_glyph
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+resvg = { version = "0.45", default-features = false }
+
+[build-dependencies]
+cc = "1"

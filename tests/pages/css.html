@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Teste: CSS (aspect-ratio, object-fit)</title>
+<style>
+body { font-family: sans-serif; margin: 16px; }
+h2 { font-size: 15px; margin: 16px 0 6px; color: #444; }
+.row { display: flex; gap: 12px; align-items: flex-start; }
+.box { background: #4a7bd6; color: #fff; font-size: 12px; padding: 4px; box-sizing: border-box; }
+.r169 { width: 240px; aspect-ratio: 16 / 9; }
+.r1 { width: 120px; aspect-ratio: 1; }
+.frame { width: 200px; height: 120px; border: 2px solid #333; background: #eee; }
+.frame img { width: 100%; height: 100%; display: block; }
+.cover img { object-fit: cover; } .contain img { object-fit: contain; }
+.wimg { width: 200px; aspect-ratio: 2 / 1; display: block; }
+</style></head><body>
+<h2>aspect-ratio em caixas (240x135 e 120x120)</h2>
+<div class="row"><div class="box r169">16 / 9</div><div class="box r1">1</div></div>
+<h2>object-fit numa caixa 200x120: fill, cover, contain</h2>
+<div class="row">
+  <div class="frame"><img src="foto.svg"></div>
+  <div class="frame cover"><img src="foto.svg"></div>
+  <div class="frame contain"><img src="foto.svg"></div>
+</div>
+<h2>img com width 200px e aspect-ratio 2/1 (200x100)</h2>
+<img class="wimg" src="foto.svg" style="object-fit: cover">
+<h2>truque do padding: altura 0 + padding-bottom 50%, picture absoluta com height 100% (200x100, cover)</h2>
+<div style="width:200px"><div style="position:relative;height:0;padding-bottom:50%;background:#ccc;overflow:hidden">
+  <picture style="position:absolute;top:0;left:0;width:100%;height:100%"><img src="foto.svg" style="width:100%;height:100%;object-fit:cover;display:block"></picture>
+</div></div>
+</body></html>

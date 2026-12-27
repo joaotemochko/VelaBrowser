@@ -1,0 +1,19 @@
+third_party/quickjs/quickjs.c
+Sem memoria, new_label() devolve -1 e emit_goto() o usava como indice
+(label_slots[-1]): o navegador caia ao compilar scripts grandes perto do
+limite de heap. Com o patch, a falta de memoria vira excecao de JS.
+--- antes
+        if (label < 0)
+            label = new_label(s);
+        emit_op(s, opcode);
+        emit_u32(s, label);
+        s->cur_func->label_slots[label].ref_count++;
+--- depois
+        if (label < 0)
+            label = new_label(s);
+        if (label < 0)
+            return -1; /* vela: sem memoria (new_label falhou) */
+        emit_op(s, opcode);
+        emit_u32(s, label);
+        s->cur_func->label_slots[label].ref_count++;
+--- fim

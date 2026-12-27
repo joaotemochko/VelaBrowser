@@ -11,6 +11,7 @@ extern crate alloc;
 #[cfg(all(feature = "pulsar", not(feature = "std")))]
 mod pulsar_rt;
 mod spin;
+pub mod tabs;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -453,6 +454,8 @@ mod tests {
 
     #[test]
     fn end_to_end_through_c_api() {
+        // sem TPM: o teste nao pode criar nem mexer na chave real do usuario
+        std::env::set_var("VELA_NO_TPM", "1");
         let dir = std::env::temp_dir().join(format!("vela-ffi-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let pd = c(dir.to_str().unwrap());
@@ -507,7 +510,7 @@ mod tests {
             let bad = c("../fora");
             assert_eq!(vela_profile_save(bad.as_ptr(), hist.as_ptr(), hist.len()), -1, "nome com caminho recusado");
             vela_core_shutdown();
-            vela_platform::std_backend::ProfileKeyStore::new(&dir).forget();
+            vela_platform::std_backend::ProfileKeyStore::new(&dir).forget(); /* so o arquivo: a chave do TPM e de todos */
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -14,17 +14,20 @@
 #include <windows.h>
 #endif
 
-#define TOP 56
+#define TABBAR 38                        /* barra de abas */
+#define TOP (TABBAR + 56)
 #define SCROLLBAR 10
 #define HIST 32
-#define MAX_SHEETS 40
-#define MAX_SCRIPTS 80
+#define MAX_SHEETS 128                    /* folhas por pagina (portais passam de 40) */
+#define MAX_SCRIPTS 1024                  /* scripts externos por pagina (o Reddit carrega centenas de modulos) */
+#define MAX_RUN 4096                      /* scripts executados por pagina, inclusive inline */
 
 static App app;
 #ifdef VELA_HOST
 static const char* host_start_url = NULL;
 static const char* host_shot = NULL;          /* --captura: salva a tela e sai */
 static u64 host_shot_wait = 25000;
+static i32 host_scroll = 0;                    /* --rolar: rola antes da captura */
 static int host_private = 0;
 int host_save_bmp(App* a, const char* path);
 static void host_console(void){
@@ -51,9 +54,12 @@ static char notice[256];                /* aviso temporario (alert(), endereco i
 static u64 notice_until = 0;
 
 /* navegacao pendente (pedida por clique, formulario ou JS) */
-static struct { int on; char url[URLMAX]; char method[8]; char* body; int blen; char ctype[96]; } pend;
+/* newtab: 0 mesma aba, 1 aba nova na frente, 2 aba nova em segundo plano */
+typedef struct { int on; char url[URLMAX]; char method[8]; char* body; int blen; char ctype[96]; int newtab; } Pend;
+static Pend pend;
 
 static void draw(i32 mx, i32 my);
+static void draw_tabs(Fb* fb, const Theme* th, i32 mx, i32 my);
 static void relayout(void);
 static int sync_styles(void);
 
@@ -112,7 +118,9 @@ static void hlog_clear(void){
     hlog_save();
 }
 
+static void tab_title_changed(void);
 void vela_title_changed(void){
+    tab_title_changed();
     char t[160];
     if(doc && doc->title[0]) snprintf(t, sizeof t, "%s - Vela", doc->title); else snprintf(t, sizeof t, "Vela");
     app_title(&app, t);
@@ -135,6 +143,12 @@ void vela_navigate(const char* url, const char* method, const char* body, int bl
     free(pend.body); pend.body = NULL; pend.blen = 0;
     if(body){ pend.body = (char*)malloc((size_t)blen + 1); memcpy(pend.body, body, (size_t)blen); pend.body[blen] = 0; pend.blen = blen; }
     snprintf(pend.ctype, sizeof pend.ctype, "%s", ctype ? ctype : "");
+    pend.newtab = 0;
+}
+/* abre `url` numa aba nova (adiado para o laco: nunca troca de aba durante um script) */
+void vela_open_tab(const char* url, int background){
+    vela_navigate(url, NULL, NULL, 0, NULL);
+    pend.newtab = background ? 2 : 1;
 }
 
 /* --------------------------------------------------------------- layout */
@@ -214,9 +228,9 @@ static int js_kind(Node* s){
  * num worker assim que chega; aqui so se juntam as prontas, na ordem do
  * documento. `page_gen` muda quando uma pagina nova assume: entregas
  * atrasadas da pagina anterior sao descartadas. */
-static u32 page_gen = 1;
+static u32 page_gen = 1, page_gen_counter = 1;
 typedef struct { char url[URLMAX]; Sheet* sheet; Arena* arena; int state; } SheetEntry;   /* 0 chegando, 1 ok, 2 falhou */
-static SheetEntry sheet_cache[64];
+static SheetEntry sheet_cache[MAX_SHEETS];
 static int nsheet_cache = 0, css_pending = 0;
 typedef struct { Req rq; int idx; u32 gen; Arena* arena; Sheet* sheet; } CssReq;
 
@@ -304,7 +318,8 @@ static int sync_styles(void){
 /* ---- scripts: todos pedidos de uma vez quando o HTML chega; executados na
  * ordem do documento, um por volta do laco, conforme ficam prontos */
 typedef struct { Req rq; int ready, orphan; } ScriptReq;
-static struct { int active, loaded, count; Node* cur; ScriptReq* pre[MAX_SCRIPTS]; int npre; } sc;
+typedef struct { int active, loaded, count; Node* cur; ScriptReq* pre[MAX_SCRIPTS]; int npre; } ScState;
+static ScState sc;
 
 static void script_done(Task* t){
     ScriptReq* q = (ScriptReq*)t;
@@ -359,6 +374,17 @@ static int run_one_script(Node* s, int idx){
     int kind = js_kind(s);
     if(!kind || (kind == 1 && dom_attr(s, "nomodule"))){ s->flags |= NF_SCRIPT_DONE; return 1; }
     const char* src = dom_attr(s, "src");
+    if(src && str_istarts(src, "data:")){
+        /* <script src="data:..."> roda como inline */
+        s->flags |= NF_SCRIPT_DONE;
+        Buf b = {0};
+        if(js_data_url(src, &b)){
+            if(kind == 2) js_run_module(b.p ? b.p : "", b.n, src, s); else js_run_script(b.p ? b.p : "", b.n, "data:", s);
+            js_fire(s, "load");
+        } else js_fire(s, "error");
+        buf_free(&b);
+        return 1;
+    }
     if(src && *src){
         char u[URLMAX];
         if(!script_url(s, u)){ s->flags |= NF_SCRIPT_DONE; return 1; }
@@ -372,7 +398,10 @@ static int run_one_script(Node* s, int idx){
             else js_run_script(r->body, r->len, u, s);
             printf("[vela] script %s: %u ms\n", u, (unsigned)(sys_time_ms() - t0));
             js_fire(s, "load");
-        } else js_fire(s, "error");
+        } else {
+            printf("[vela] script falhou: %s (%s, HTTP %d, %s)\n", u, q ? "baixado" : "sem vaga", r ? r->status : 0, r && r->err[0] ? r->err : "-");
+            js_fire(s, "error");
+        }
         return 1;
     }
     s->flags |= NF_SCRIPT_DONE;
@@ -403,7 +432,7 @@ static Node* queued_script = NULL;                 /* inserido pelo JS, esperand
 static int script_step(void){
     if(!sc.active || !doc || pend.on) return 0;
     while(sc.cur && !(dom_is(sc.cur, "script") && !(sc.cur->flags & NF_SCRIPT_DONE))) sc.cur = dom_next_in_tree(sc.cur, doc->root);
-    if(sc.cur && sc.count < MAX_SCRIPTS){
+    if(sc.cur && sc.count < MAX_RUN){
         Node* n = sc.cur;
         if(!run_one_script(n, sc.count + 1)) return 1;     /* ainda chegando */
         sc.count++;
@@ -483,7 +512,7 @@ static const char* START_PAGE = "about:vela";
 /* ---- navegacao assincrona: o HTML e pedido a thread de rede e a pagina
  * atual continua na tela (e respondendo) ate ele chegar */
 typedef struct { Req rq; u32 nav; int push; char* body; } PageReq;
-static u32 nav_seq = 0;                 /* a navegacao mais recente */
+static u32 nav_seq = 0, nav_counter = 0;   /* a navegacao mais recente (desta aba) */
 static PageReq* page_req = NULL;        /* HTML a caminho */
 static int waiting_css = 0;             /* pagina nova esperando as folhas para pintar */
 static u64 css_wait_since = 0, nav_t0 = 0;
@@ -503,22 +532,42 @@ static void page_teardown(void){
     page_dirty = 1;
     js_status[0] = 0;
     waiting_css = 0;
-    page_gen++;
+    page_gen = ++page_gen_counter;
 }
 
 /* primeira pintura: folhas prontas (ou demorando demais) */
+static i32 pending_scroll = -1;              /* aba recarregada: rolagem a restaurar */
 static void first_paint(void){
     waiting_css = 0;
     relayout();
     const char* h = strchr(shown, '#');
     scroll_to_fragment(h ? h + 1 : NULL);
+    if(pending_scroll >= 0){ vela_scroll_to(pending_scroll); pending_scroll = -1; }
     printf("[vela] primeira pintura de %s em %u ms\n", shown, (unsigned)(sys_time_ms() - nav_t0));
     if(js_enabled()){ sc.active = 1; sc.cur = doc->root; }
 }
 
+/* <img>: dispara load/error quando a imagem termina (sites mostram a foto
+ * so depois do onload: fade-in, carregadores proprios) */
+static u32 img_events_seen = 0;
+static void image_events(void){
+    u32 f = image_finished();
+    if(f == img_events_seen || !doc || !js_enabled()) return;
+    img_events_seen = f;
+    for(Node* n = doc->root; n; n = dom_next_in_tree(n, doc->root)){
+        if(n->type != N_ELEM || !n->img || (n->flags & NF_IMG_EVENT) || n->img->state == 0) continue;
+        n->flags |= NF_IMG_EVENT;
+        js_fire(n, n->img->state == 1 ? "load" : "error");
+    }
+}
+
+static int tab_park(PageReq* q);
 static void html_done(Task* t){
     PageReq* q = (PageReq*)t;
-    if(q != page_req || q->nav != nav_seq){ free(q->body); req_free(&q->rq); return; }  /* superada */
+    if(q != page_req || q->nav != nav_seq){
+        if(tab_park(q)) return;                     /* era de uma aba em segundo plano */
+        free(q->body); req_free(&q->rq); return;    /* superada */
+    }
     page_req = NULL;
     Resp* r = &q->rq.f.r;
     page_teardown();
@@ -645,7 +694,7 @@ static void load(const char* target, const char* method, const char* body, int b
     }
     /* o que estava na fila para a pagina anterior nao precisa mais ser baixado */
     __atomic_add_fetch(&net_gen, 1, __ATOMIC_ACQ_REL);
-    nav_seq++;
+    nav_seq = ++nav_counter;
     nav_t0 = sys_time_ms();
     if(!strcmp(url, START_PAGE) || !strcmp(url, "about:blank")){
         page_req = NULL;
@@ -678,6 +727,7 @@ static void go_back(void){
     load(u, "GET", NULL, 0, NULL, 0);
 }
 
+static void tab_new(const char* url, int background);
 static void do_pending(void){
     while(pend.on){
         pend.on = 0;
@@ -685,12 +735,322 @@ static void do_pending(void){
         char method[8]; snprintf(method, sizeof method, "%s", pend.method);
         char* body = pend.body; int blen = pend.blen; pend.body = NULL;
         char ctype[96]; snprintf(ctype, sizeof ctype, "%s", pend.ctype);
+        int newtab = pend.newtab; pend.newtab = 0;
+        if(newtab){ free(body); tab_new(u, newtab == 2); continue; }
         if(!strcmp(u, "vela:back")) go_back();
         else if(str_istarts(u, "http://") || str_istarts(u, "https://") || str_istarts(u, "about:") || str_istarts(u, "vela:"))
             load(u, method, body, blen, ctype[0] ? ctype : NULL, 1);
         else { char m[300]; snprintf(m, sizeof m, "Endereço não suportado: %s", u); vela_status(m); }
         free(body);
     }
+}
+
+
+/* ================================================================= abas
+ * Cada aba guarda a sua pagina viva: DOM, runtime JS, imagens, folhas,
+ * historico, rolagem. Trocar de aba troca esse estado (o estilo e o layout
+ * sao refeitos para a nova). So a aba ativa roda JS, timers e rede; as outras
+ * ficam congeladas. A politica (quem fica ativa, quando descartar por
+ * memoria) e do nucleo Rust (crates/vela-tabs); aqui so se obedece:
+ *   - aba descartada: so URL, rolagem e historico; recarrega ao voltar;
+ *   - HTML que chega para uma aba em segundo plano fica guardado e e
+ *     processado quando ela voltar;
+ *   - aba trocada no meio da carga (folhas/scripts em voo) recarrega ao voltar. */
+#define MAX_TABS 48
+typedef struct Tab {
+    u32 id;
+    Doc* doc;
+    JsState* js;
+    ImageSet* images;
+    char shown[URLMAX], addr[URLMAX]; int addr_n, addr_cur;
+    char (*hist)[URLMAX]; int nhist;
+    i32 scroll_y;
+    Pend pend;
+    u32 page_gen, nav_seq;
+    SheetEntry* sheets; int nsheet, css_pending;
+    ScState sc; Node* queued;
+    PageReq* page_req; PageReq* parked;
+    int waiting_css; u64 css_wait_since, nav_t0;
+    char title[160];
+    char lazy_url[URLMAX];        /* aberta em segundo plano: carrega ao ativar */
+    int incomplete, discarded;
+} Tab;
+static Tab* tabs[MAX_TABS];
+static int ntabs = 0;
+static Tab* cur_tab = NULL;
+static u64 tabs_tick_at = 0;
+
+static Tab* tab_by_id(u32 id){ for(int i = 0; i < ntabs; i++) if(tabs[i]->id == id) return tabs[i]; return NULL; }
+
+static int page_busy(void){ return waiting_css || css_pending || sc.active || page_req || pend.on; }
+
+/* globais da pagina -> aba (e o modulo fica vazio) */
+static void tab_store(Tab* t){
+    t->doc = doc; doc = NULL;
+    t->js = js_state_save();
+    t->images = image_set_swap(NULL);
+    memcpy(t->shown, shown, URLMAX); memcpy(t->addr, addr, URLMAX); t->addr_n = addr_n; t->addr_cur = addr_cur;
+    memcpy(t->hist, hist, sizeof hist); t->nhist = nhist;
+    t->scroll_y = scroll_y; t->pend = pend; memset(&pend, 0, sizeof pend);
+    t->page_gen = page_gen; t->nav_seq = nav_seq;
+    memcpy(t->sheets, sheet_cache, sizeof sheet_cache); t->nsheet = nsheet_cache; t->css_pending = css_pending;
+    t->sc = sc; t->queued = queued_script;
+    t->page_req = page_req; t->waiting_css = waiting_css; t->css_wait_since = css_wait_since; t->nav_t0 = nav_t0;
+    t->incomplete = t->incomplete || waiting_css || css_pending || sc.active;
+    shown[0] = addr[0] = 0; addr_n = addr_cur = 0; nhist = 0; scroll_y = 0;
+    nsheet_cache = css_pending = 0; memset(&sc, 0, sizeof sc); queued_script = NULL;
+    page_req = NULL; waiting_css = 0;
+    styled_doc = NULL; css_forget_doc(); arena_reset(&frame_arena); dl.n = 0; dl.height = 0;
+}
+
+/* aba -> globais */
+static void tab_load(Tab* t){
+    doc = t->doc; t->doc = NULL;
+    js_state_restore(t->js); t->js = NULL;
+    image_set_swap(t->images);
+    memcpy(shown, t->shown, URLMAX); memcpy(addr, t->addr, URLMAX); addr_n = t->addr_n; addr_cur = t->addr_cur;
+    memcpy(hist, t->hist, sizeof hist); nhist = t->nhist;
+    scroll_y = t->scroll_y; pend = t->pend;
+    page_gen = t->page_gen; nav_seq = t->nav_seq;
+    memcpy(sheet_cache, t->sheets, sizeof sheet_cache); nsheet_cache = t->nsheet; css_pending = t->css_pending;
+    sc = t->sc; queued_script = t->queued;
+    page_req = t->page_req; waiting_css = t->waiting_css; css_wait_since = t->css_wait_since; nav_t0 = t->nav_t0;
+    styled_doc = NULL; css_forget_doc();
+    editing = 0; page_dirty = 1; need_layout = 1;
+}
+
+/* libera a pagina de uma aba em segundo plano (descarte) */
+static void tab_free_page(Tab* t){
+    if(t->doc){ doc_free(t->doc); t->doc = NULL; }
+    js_state_free(t->js); t->js = NULL;
+    image_set_free(t->images); t->images = image_set_new();
+    for(int i = 0; i < t->nsheet; i++) if(t->sheets[i].arena){ arena_reset(t->sheets[i].arena); free(t->sheets[i].arena); }
+    t->nsheet = t->css_pending = 0;
+    for(int i = 0; i < t->sc.npre; i++){ if(t->sc.pre[i]->ready) req_free(&t->sc.pre[i]->rq); else t->sc.pre[i]->orphan = 1; }
+    memset(&t->sc, 0, sizeof t->sc); t->queued = NULL;
+    if(t->parked){ free(t->parked->body); req_free(&t->parked->rq); t->parked = NULL; }
+    t->page_req = NULL; t->waiting_css = 0;
+}
+
+static int tab_park(PageReq* q){
+    for(int i = 0; i < ntabs; i++){
+        Tab* t = tabs[i];
+        if(t != cur_tab && t->page_req == q && t->nav_seq == q->nav){ t->parked = q; return 1; }
+    }
+    return 0;
+}
+
+static void tab_title_changed(void){
+    if(!cur_tab) return;
+    snprintf(cur_tab->title, sizeof cur_tab->title, "%s", doc && doc->title[0] ? doc->title : shown[0] ? shown : "Nova aba");
+}
+
+static void tabs_apply_actions(void);
+
+/* torna `t` a aba ativa */
+static void tab_switch(Tab* t){
+    if(!t || t == cur_tab) return;
+    if(cur_tab){ tab_title_changed(); tab_store(cur_tab); }
+    cur_tab = t;
+    tab_load(t);
+    vela_tabs_activate(t->id, sys_time_ms());
+    if(t->lazy_url[0]){
+        char u[URLMAX]; snprintf(u, sizeof u, "%s", t->lazy_url); t->lazy_url[0] = 0;
+        load(u, "GET", NULL, 0, NULL, 0);
+    } else if(t->parked){
+        PageReq* q = t->parked; t->parked = NULL;
+        html_done(&q->rq.task);                     /* o HTML ja chegou: continua dali */
+    } else if((t->incomplete || t->discarded) && shown[0]){
+        pending_scroll = scroll_y;                  /* volta para onde estava, depois da 1a pintura */
+        char u[URLMAX]; snprintf(u, sizeof u, "%s", shown);
+        if(t->discarded){ page_teardown(); }
+        load(u, "GET", NULL, 0, NULL, 0);
+        if(t->discarded) vela_tabs_restored(t->id);
+    } else if(doc) relayout();
+    image_retry_failed();                           /* canceladas enquanto a aba estava atras */
+    t->incomplete = t->discarded = 0;
+    if(!editing){ snprintf(addr, sizeof addr, "%s", shown); addr_n = addr_cur = (int)strlen(addr); }
+    vela_title_changed();
+    tabs_apply_actions();
+}
+
+static Tab* tab_alloc(u32 id){
+    if(ntabs >= MAX_TABS) return NULL;
+    Tab* t = (Tab*)calloc(1, sizeof *t);
+    t->id = id;
+    t->hist = calloc(HIST, URLMAX);
+    t->sheets = (SheetEntry*)calloc(MAX_SHEETS, sizeof(SheetEntry));
+    t->images = image_set_new();
+    snprintf(t->title, sizeof t->title, "Nova aba");
+    tabs[ntabs++] = t;
+    return t;
+}
+
+/* aba nova; `url` NULL = pagina inicial com a barra de endereco em foco */
+static void tab_new(const char* url, int background){
+    if(ntabs >= MAX_TABS){ vela_status("Abas demais: feche alguma."); return; }
+    Tab* t = tab_alloc(vela_tabs_open(background, sys_time_ms()));
+    if(!t) return;
+    if(background){
+        if(url){
+            snprintf(t->lazy_url, sizeof t->lazy_url, "%s", url);
+            snprintf(t->shown, sizeof t->shown, "%s", url);
+            Url pu; snprintf(t->title, sizeof t->title, "%s", url_parse(url, &pu) ? pu.host : url);
+        }
+        tabs_apply_actions();
+        return;
+    }
+    tab_switch(t);
+    if(url) load(url, "GET", NULL, 0, NULL, 0);
+    else { editing = 1; addr_all = 0; addr[0] = 0; addr_n = addr_cur = 0; }
+}
+
+static void tab_close(Tab* t){
+    if(!t) return;
+    u32 next = vela_tabs_close(t->id, sys_time_ms());
+    if(t == cur_tab){
+        page_req = NULL;
+        page_teardown();
+        tab_store(t);                               /* esvazia os globais */
+        cur_tab = NULL;
+    }
+    tab_free_page(t);
+    image_set_free(t->images);
+    free(t->hist); free(t->sheets);
+    for(int i = 0; i < ntabs; i++) if(tabs[i] == t){ memmove(tabs + i, tabs + i + 1, sizeof(tabs[0]) * (size_t)(ntabs - i - 1)); ntabs--; break; }
+    free(t);
+    Tab* n = tab_by_id(next);
+    if(!n && ntabs) n = tabs[ntabs - 1];
+    if(n){ if(!cur_tab) { cur_tab = NULL; } tab_switch(n); }
+    else tab_new(NULL, 0);                          /* fechou a ultima: abre uma em branco */
+}
+
+/* acoes da politica (crates/vela-tabs) */
+static void tabs_apply_actions(void){
+    u32 id; int act;
+    while(vela_tabs_poll(&id, &act)){
+        Tab* t = tab_by_id(id);
+        if(!t || t == cur_tab) continue;
+        if(act == VELA_TAB_DISCARD && !t->discarded && !t->lazy_url[0]){
+            tab_free_page(t);
+            t->discarded = 1;
+            printf("[vela] aba descartada (memoria/ociosa): %s\n", t->shown);
+        }
+        /* FREEZE/THAW: abas em segundo plano ja nao rodam nada; RESTORE: em tab_switch */
+    }
+}
+
+/* a cada poucos segundos: memoria da aba ativa e politica */
+static void tabs_tick(void){
+    u64 now = sys_time_ms();
+    if(now < tabs_tick_at) return;
+    tabs_tick_at = now + 5000;
+    if(cur_tab){
+        u64 mem = (doc ? (u64)doc->arena.total : 0) + (u64)frame_arena.total + (u64)image_set_bytes(NULL);
+        vela_tabs_set_info(cur_tab->id, mem, page_busy() ? VELA_TABF_LOADING : 0);
+    }
+    vela_tabs_tick(now, 0);
+    tabs_apply_actions();
+}
+
+static Tab* tab_at(int i){ return tab_by_id(vela_tabs_at(i)); }
+static int tab_pos(Tab* t){ return t ? vela_tabs_index(t->id) : -1; }
+
+/* ---- barra de abas */
+static i32 tab_w(void){
+    i32 w = ntabs ? (app.w - 56) / ntabs : 240;
+    return w > 240 ? 240 : w < 60 ? 60 : w;
+}
+static Rect tab_rect(int i){ return rect(8 + i * tab_w(), 6, tab_w() - 4, TABBAR - 6); }
+static Rect tab_close_rect(int i){ Rect r = tab_rect(i); return rect(r.x + r.w - 24, r.y + 6, 18, 18); }
+static Rect newtab_rect(void){ return rect(8 + ntabs * tab_w() + 2, 9, 26, 24); }
+
+static void draw_tabs(Fb* fb, const Theme* th, i32 mx, i32 my){
+    u32 strip = th->dark ? 0x1E1F23 : 0xDEDEE3, active = th->dark ? 0x2A2B30 : 0xF2F2F6;
+    fb_fill(fb, rect(0, 0, app.w, TABBAR), strip);
+    for(int i = 0; i < ntabs; i++){
+        Tab* t = tab_at(i);
+        if(!t) continue;
+        Rect r = tab_rect(i);
+        int on = t == cur_tab, hov = rect_has(r, mx, my);
+        fb_round_rect(fb, rect(r.x, r.y, r.w, r.h + 10), 9, on ? active : hov ? (th->dark ? 0x26272B : 0xE9E9ED) : strip);
+        if(!on && i + 1 < ntabs && tab_at(i + 1) != cur_tab) fb_fill(fb, rect(r.x + r.w + 1, r.y + 8, 1, r.h - 14), th->sep);
+        const char* title = on ? (doc && doc->title[0] ? doc->title : shown[0] ? shown : "Nova aba") : t->title;
+        Fb tf = *fb; fb_set_clip(&tf, rect(r.x + 10, r.y, r.w - 38, r.h));
+        int busy = on ? loading : (t->page_req || t->parked != NULL);
+        if(busy) fb_disc(fb, r.x + 14, r.y + r.h / 2, 3, th->accent, 255);
+        text_draw(&tf, &FONT_SMALL, r.x + (busy ? 22 : 12), r.y + 8, title, t->discarded || t->lazy_url[0] ? th->text3 : th->text);
+        Rect c = tab_close_rect(i);
+        if(on || hov){
+            if(rect_has(c, mx, my)) fb_round_rect(fb, c, 5, th->dark ? 0x3A3B40 : 0xD5D5DA);
+            fb_line(fb, c.x + 5, c.y + 5, c.x + 12, c.y + 12, 1, th->text2, 255);
+            fb_line(fb, c.x + 12, c.y + 5, c.x + 5, c.y + 12, 1, th->text2, 255);
+        }
+    }
+    Rect nr = newtab_rect();
+    if(rect_has(nr, mx, my)) fb_round_rect(fb, nr, 6, th->dark ? 0x3A3B40 : 0xD0D0D6);
+    fb_line(fb, nr.x + 13, nr.y + 6, nr.x + 13, nr.y + 17, 2, th->text2, 255);
+    fb_line(fb, nr.x + 7, nr.y + 12, nr.x + 19, nr.y + 12, 2, th->text2, 255);
+}
+
+/* clique na barra de abas; 1 se tratou */
+static int tabs_click(i32 x, i32 y, int mods){
+    if(y >= TABBAR) return 0;
+    for(int i = 0; i < ntabs; i++){
+        if(!rect_has(tab_rect(i), x, y)) continue;
+        Tab* t = tab_at(i);
+        if(rect_has(tab_close_rect(i), x, y) || (mods & MOD_CTRL)) tab_close(t);   /* x ou botao do meio */
+        else tab_switch(t);
+        return 1;
+    }
+    if(rect_has(newtab_rect(), x, y)) tab_new(NULL, 0);
+    return 1;
+}
+
+static void tab_cycle(int d){
+    if(ntabs < 2) return;
+    int p = tab_pos(cur_tab);
+    tab_switch(tab_at(((p + d) % ntabs + ntabs) % ntabs));
+}
+
+/* ---- sessao: as abas abertas voltam na proxima vez (cifrado no perfil);
+ * so a ativa carrega, as outras quando forem clicadas */
+static void session_save(void){
+    Buf b = {0};
+    if(cur_tab) tab_title_changed();
+    for(int i = 0; i < ntabs; i++){
+        Tab* t = tab_at(i);
+        if(!t) continue;
+        const char* u = t == cur_tab ? shown : t->shown;
+        if(!str_istarts(u, "http://") && !str_istarts(u, "https://") && !str_istarts(u, "vela:")) continue;
+        buf_printf(&b, "%c\t%s\t%s\n", t == cur_tab ? '*' : '-', u, t->title);
+    }
+    vela_profile_save("sessao", (const unsigned char*)(b.p ? b.p : ""), (size_t)b.n);
+    if(b.p) memset(b.p, 0, (size_t)b.cap);
+    buf_free(&b);
+}
+static int session_restore(void){
+    size_t n = 0;
+    unsigned char* d = vela_profile_load("sessao", &n);
+    if(!d || !n){ if(d) vela_buffer_free(d, n); return 0; }
+    char* s = (char*)malloc(n + 1); memcpy(s, d, n); s[n] = 0;
+    vela_buffer_free(d, n);
+    Tab* active = NULL; int count = 0;
+    for(char* line = strtok(s, "\n"); line; line = strtok(NULL, "\n")){
+        char* u = strchr(line, '\t'); if(!u) continue; *u++ = 0;
+        char* ti = strchr(u, '\t'); if(ti) *ti++ = 0;
+        Tab* t = tab_alloc(vela_tabs_open(1, sys_time_ms()));
+        if(!t) break;
+        snprintf(t->lazy_url, sizeof t->lazy_url, "%s", u);
+        snprintf(t->shown, sizeof t->shown, "%s", u);
+        if(ti && *ti) snprintf(t->title, sizeof t->title, "%s", ti);
+        if(line[0] == '*') active = t;
+        count++;
+    }
+    memset(s, 0, n); free(s);
+    if(!count) return 0;
+    tab_switch(active ? active : tabs[0]);
+    return 1;
 }
 
 /* ---------------------------------------------------------- formularios */
@@ -772,6 +1132,7 @@ static int is_text_input(Node* n){
 }
 
 /* clique na pagina: eventos do JS e depois a acao padrao */
+static int click_mods = 0;               /* modificadores do clique atual */
 static void page_click(i32 x, i32 y){
     Node* n = vela_hit(x, y);
     if(!n){ if(doc && doc->focus){ doc->focus = NULL; doc->dirty = 1; } return; }
@@ -792,7 +1153,11 @@ static void page_click(i32 x, i32 y){
             const char* h = dom_attr(a, "href");
             if(str_istarts(h, "javascript:")){ js_eval_url(h + 11); return; }
             char u[URLMAX];
-            if(url_resolve(doc->url, h, u, sizeof u)) vela_navigate(u, NULL, NULL, 0, NULL);
+            if(!url_resolve(doc->url, h, u, sizeof u)) return;
+            const char* tg = dom_attr(a, "target");
+            if(click_mods & MOD_CTRL) vela_open_tab(u, 1);
+            else if(tg && str_ieq(tg, "_blank")) vela_open_tab(u, 0);
+            else vela_navigate(u, NULL, NULL, 0, NULL);
             return;
         }
         if(dom_is(a, "input")){
@@ -886,10 +1251,10 @@ static void field_key(WmEvent* e){
 }
 
 /* ------------------------------------------------------------- desenho */
-static Rect addr_rect(void){ return rect(96, 12, app.w - 200, 32); }
-static Rect go_rect(void){ return rect(app.w - 92, 12, 76, 32); }
-static Rect reload_rect(void){ return rect(54, 12, 32, 32); }
-static Rect back_rect(void){ return rect(16, 12, 32, 32); }
+static Rect addr_rect(void){ return rect(96, TABBAR + 12, app.w - 200, 32); }
+static Rect go_rect(void){ return rect(app.w - 92, TABBAR + 12, 76, 32); }
+static Rect reload_rect(void){ return rect(54, TABBAR + 12, 32, 32); }
+static Rect back_rect(void){ return rect(16, TABBAR + 12, 32, 32); }
 
 static void draw_start(Fb* fb, const Theme* th){
     i32 top = TOP, cx = app.w / 2, cy = top + 120;
@@ -959,8 +1324,8 @@ static void draw(i32 mx, i32 my){
     }
     /* barra de ferramentas */
     u32 bar = th->dark ? 0x2A2B30 : 0xF2F2F6;
-    fb_fill(fb, rect(0, 0, app.w, 55), bar);
-    fb_hline(fb, 0, 55, app.w, th->sep, 255);
+    fb_fill(fb, rect(0, TABBAR, app.w, 55), bar);
+    fb_hline(fb, 0, TABBAR + 55, app.w, th->sep, 255);
     Rect br = back_rect();
     if(nhist && rect_has(br, mx, my)) fb_round_rect(fb, br, 8, th->hover);
     u32 bc = nhist ? th->text2 : th->text3;
@@ -996,7 +1361,8 @@ static void draw(i32 mx, i32 my){
     Rect gr = go_rect();
     ui_button(fb, gr, "Ir", th, 1, rect_has(gr, mx, my));
     /* carregando: linha fina de destaque sob a barra */
-    if(loading) fb_fill(fb, rect(0, 55, app.w, 2), th->accent);
+    if(loading) fb_fill(fb, rect(0, TABBAR + 55, app.w, 2), th->accent);
+    draw_tabs(fb, th, mx, my);
 }
 
 /* ---------------------------------------------------------------- laco */
@@ -1021,17 +1387,34 @@ static void vela_main(void){
     view_w = app.w - SCROLLBAR; view_h = app.h - TOP;
     i32 lmx = -1, lmy = -1;
     i32 lw = app.w, lh = app.h;
+#ifndef VELA_HOST
+    tab_new(NULL, 0); editing = 0;
+#endif
     draw(-1, -1);
     WmEvent e = app_commit(&app);
 #ifdef VELA_HOST
-    if(host_start_url){ char u[URLMAX]; url_from_input(host_start_url, u, sizeof u); vela_navigate(u, NULL, NULL, 0, NULL); }
+    if(host_start_url){ char u[URLMAX]; url_from_input(host_start_url, u, sizeof u); tab_new(u, 0); }
+    else if(host_private || !session_restore()){ tab_new(NULL, 0); editing = 0; }
     u64 shot_t0 = sys_time_ms(), idle_since = 0;
 #endif
     for(;;){
-        if(e.close){ vela_core_shutdown(); sys_exit(); }
+        if(e.close){ session_save(); vela_core_shutdown(); sys_exit(); }
         int dirty = e.changed, go = 0, user = 0, urgent = 0;   /* urgent: clique/tecla (pode ter mudado o DOM) */
         if(e.changed) page_dirty = 1;
         if(app.w != lw || app.h != lh){ lw = app.w; lh = app.h; if(doc) need_layout = 1; dirty = 1; page_dirty = 1; }
+        click_mods = e.mods;
+        if(e.click && e.my < TABBAR){ tabs_click(e.mx, e.my, e.mods); e.click = 0; dirty = 1; user = urgent = 1; }
+        if(e.key && (e.mods & MOD_CTRL)){
+            int k = e.key, used = 1;
+            if(k == KEY_T) tab_new(NULL, 0);
+            else if(k == KEY_W) tab_close(cur_tab);
+            else if(k == KEY_TAB) tab_cycle((e.mods & MOD_SHIFT) ? -1 : 1);
+            else if(k >= KEY_1 && k <= KEY_8){ Tab* t = tab_at(k - KEY_1); if(t) tab_switch(t); }
+            else if(k == KEY_9){ Tab* t = tab_at(ntabs - 1); if(t) tab_switch(t); }
+            else if(k == KEY_L){ editing = 1; addr_all = 1; snprintf(addr, sizeof addr, "%s", shown); addr_n = addr_cur = (int)strlen(addr); }
+            else used = 0;
+            if(used){ e.key = 0; e.ch = 0; dirty = 1; user = urgent = 1; page_dirty = 1; }
+        }
         if(e.click){
             user = urgent = 1;
             if(rect_has(addr_rect(), e.mx, e.my)){
@@ -1110,10 +1493,12 @@ static void vela_main(void){
             editing = 0;
         }
         if(pend.on){ do_pending(); dirty = 1; }
+        tabs_tick();
         if(e.more){ e = app_peek(&app); continue; }      /* eventos primeiro */
         /* entregas das outras threads: HTML, folhas analisadas, imagens decodificadas */
         if(work_poll()) dirty = 1;
         if(image_pump()) need_layout = 1;
+        image_events();
         if(font_pump()) need_layout = 1;
         if(waiting_css && doc && (css_pending == 0 || sys_time_ms() - css_wait_since > 5000)){ first_paint(); dirty = 1; }
         /* trabalho na thread principal: um script por volta */
@@ -1149,8 +1534,11 @@ static void vela_main(void){
             int settled = doc && !loading && !page_req && !pend.on;
             if(!settled) idle_since = 0; else if(!idle_since) idle_since = now;
             if((settled && now - idle_since > 1500) || now - shot_t0 > host_shot_wait){
+                if(host_scroll > 0){ vela_scroll_to(host_scroll); page_dirty = 1; }
                 draw(-1, -1); app_commit(&app);
                 int ok = host_save_bmp(&app, host_shot) == 0;
+                const char* dump = getenv("VELA_DUMP_HTML");          /* diagnostico: o DOM final */
+                if(dump && doc){ Buf b = {0}; dom_serialize(doc->root, &b, 1); FILE* f = fopen(dump, "wb"); if(f){ fwrite(b.p, 1, (size_t)b.n, f); fclose(f); } buf_free(&b); }
                 printf("[vela] captura %s: %s (%s)\n", ok ? "salva" : "FALHOU", host_shot, settled ? "pagina carregada" : "tempo esgotado");
                 vela_core_shutdown();
                 exit(ok ? 0 : 1);
@@ -1183,14 +1571,18 @@ __attribute__((naked, noreturn)) static void run_on_stack(void (*fn)(void), void
 /* Windows/Linux:  vela [endereco] [--privado] [--console] [--captura arquivo.bmp] [--espera ms] */
 static void host_main(void* arg){ (void)arg; vela_main(); }
 int main(int argc, char** argv){
+    int logging = 0;
+    host_crash_handler();
     for(int i = 1; i < argc; i++){
         if(!strcmp(argv[i], "--privado")) host_private = 1;
         else if(!strcmp(argv[i], "--console")) host_console();
+        else if(!strcmp(argv[i], "--log") && i + 1 < argc){ freopen(argv[++i], "w", stdout); setvbuf(stdout, NULL, _IONBF, 0); logging = 1; }
         else if(!strcmp(argv[i], "--captura") && i + 1 < argc) host_shot = argv[++i];
         else if(!strcmp(argv[i], "--espera") && i + 1 < argc) host_shot_wait = (u64)atoi(argv[++i]);
+        else if(!strcmp(argv[i], "--rolar") && i + 1 < argc) host_scroll = atoi(argv[++i]);
         else if(argv[i][0] != '-') host_start_url = argv[i];
     }
-    if(host_shot) host_console();
+    if(host_shot && !logging) host_console();
     /* pilha grande para QuickJS e layout recursivo, como no Pulsar */
     if(thread_spawn(host_main, NULL, 16u << 20) < 0) vela_main();
     for(;;) sys_sleep(1000);

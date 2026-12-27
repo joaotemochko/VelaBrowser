@@ -46,12 +46,13 @@ $(BUILD)/%.o: %.c include/vela.h $(CORE_INC)/vela_core.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-# prelude.js embutido, terminado em NUL (JS_Eval exige)
-$(BUILD)/prelude_js.c: src/js/prelude.js
+# prelude.js (+ prelude_compat.js dentro do mesmo IIFE), terminado em NUL (JS_Eval exige)
+HOSTCC ?= cc
+$(BUILD)/embed: host/embed.c
 	@mkdir -p $(BUILD)
-	cp $< $(BUILD)/prelude.js && printf '\0' >> $(BUILD)/prelude.js
-	cd $(BUILD) && xxd -i prelude.js > prelude_js.c
-	sed -i 's/unsigned char prelude_js\[\]/const unsigned char vela_prelude[]/; s/unsigned int prelude_js_len = \([0-9]*\);/const unsigned int vela_prelude_len = \1 - 1;/' $@
+	$(HOSTCC) -O1 -o $@ $<
+$(BUILD)/prelude_js.c: src/js/prelude.js src/js/prelude_compat.js $(BUILD)/embed
+	$(BUILD)/embed src/js/prelude.js $@ vela_prelude src/js/prelude_compat.js
 
 $(BUILD)/prelude_js.o: $(BUILD)/prelude_js.c
 	$(CC) $(CFLAGS) -c $< -o $@

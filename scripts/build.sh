@@ -2,19 +2,20 @@
 # Compila o navegador Vela para Linux: dist/linux-x64/vela
 #
 # Gera em dist/linux-x64/:
-#   vela              O NAVEGADOR (motor + nucleo Rust + janela)
+#   vela              O NAVEGADOR, todo em Rust (o unico C e o QuickJS)
 #   vela-tool         ferramenta de desenvolvimento (sites, Shield, auditoria)
-#   vela_core.h       API C do nucleo
+#   vela_core.h       API C do nucleo (para o Pulsar OS)
 # e, com --pulsar, dist/pulsar/libvela_core.a (sem std, para o Pulsar OS).
 #
-# Precisa de: Rust, gcc, make, libsdl2-dev e curl.
-#   Debian/Ubuntu: sudo apt install build-essential libsdl2-dev curl fonts-noto-core
-#   Fedora:        sudo dnf install gcc make SDL2-devel curl google-noto-sans-fonts
+# Precisa de: Rust, gcc (compila o QuickJS), curl e fontes (Noto/DejaVu).
+#   Debian/Ubuntu: sudo apt install build-essential curl fonts-noto-core
+#   Fedora:        sudo dnf install gcc curl google-noto-sans-fonts
+# A janela usa X11 ou Wayland, carregados em tempo de execucao.
 #
 # Uso:
 #   scripts/build.sh                  # vela + testes
 #   scripts/build.sh --run            # compila e abre o navegador
-#   scripts/build.sh --all            # tudo: testes, lint, Pulsar, sites, seguranca
+#   scripts/build.sh --all            # tudo: testes, lint, paginas, Pulsar, sites, seguranca
 #   scripts/build.sh --debug --no-test
 #   scripts/build.sh --install-rust   # instala o rustup se faltar
 set -euo pipefail
@@ -22,19 +23,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PROFILE=release; TEST=1; LINT=0; PULSAR=0; SITES=0; SECURITY=0; INSTALL=0; RUN=0
+PROFILE=release; TEST=1; LINT=0; PAGES=0; PULSAR=0; SITES=0; SECURITY=0; INSTALL=0; RUN=0
 for a in "$@"; do
     case "$a" in
         --debug) PROFILE=debug ;;
         --no-test) TEST=0 ;;
         --lint) LINT=1 ;;
+        --pages) PAGES=1 ;;
         --pulsar) PULSAR=1 ;;
         --sites) SITES=1 ;;
         --security) SECURITY=1 ;;
-        --all) LINT=1; PULSAR=1; SITES=1; SECURITY=1 ;;
+        --all) LINT=1; PAGES=1; PULSAR=1; SITES=1; SECURITY=1 ;;
         --install-rust) INSTALL=1 ;;
         --run) RUN=1 ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         *) echo "opcao desconhecida: $a" >&2; exit 2 ;;
     esac
 done
@@ -53,9 +55,9 @@ if ! command -v cargo >/dev/null; then
         exit 1
     fi
 fi
-for t in cc make curl sdl2-config; do
+for t in cc curl; do
     if ! command -v "$t" >/dev/null; then
-        echo "Falta '$t'. Debian/Ubuntu: sudo apt install build-essential libsdl2-dev curl   (Fedora: sudo dnf install gcc make SDL2-devel curl)" >&2
+        echo "Falta '$t'. Debian/Ubuntu: sudo apt install build-essential curl   (Fedora: sudo dnf install gcc curl)" >&2
         exit 1
     fi
 done
@@ -63,7 +65,6 @@ rustc --version
 
 CARGO_PROFILE=(); [ "$PROFILE" = release ] && CARGO_PROFILE=(--release)
 
-# ----------------------------------------------------------------- build
 if [ "$LINT" = 1 ]; then
     step "Formatacao e lint"
     cargo fmt --all --check
@@ -74,32 +75,37 @@ DIST="$ROOT/dist/linux-x64"
 mkdir -p "$DIST"
 
 # ---------------------------------------------------- o navegador (vela)
-step "Dependencias do motor (download conferido por SHA-256)"
+step "QuickJS (download conferido por SHA-256)"
 "$ROOT/scripts/fetch-deps.sh"
 
 # o binario distribuido nao pode levar caminhos deste PC (nome do usuario)
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$ROOT=vela"
-step "Nucleo Rust para o motor"
-cargo build -p vela-ffi --release
-
-step "Motor + janela -> vela"
-make -C legacy/engine-c -f Makefile.host -j"$(nproc)"
-cp legacy/engine-c/build-host/vela "$DIST/"
-strip "$DIST/vela" 2>/dev/null || true
-
-# ---------------------------------------------------- ferramenta e testes
-step "vela-tool e testes ($PROFILE)"
-cargo build --workspace "${CARGO_PROFILE[@]}"
-if [ "$TEST" = 1 ]; then cargo test --workspace; fi
-cp "target/$PROFILE/vela-tool" crates/vela-ffi/include/vela_core.h "$DIST/"
+step "Navegador e vela-tool ($PROFILE)"
+cargo build -p vela -p vela-tool "${CARGO_PROFILE[@]}"
+cp "target/$PROFILE/vela" "target/$PROFILE/vela-tool" crates/vela-ffi/include/vela_core.h "$DIST/"
+strip "$DIST/vela" "$DIST/vela-tool" 2>/dev/null || true
 
 if [ "$TEST" = 1 ]; then
-    step "Teste do navegador: abre a pagina inicial e salva a tela"
-    # sem monitor (CI/servidor): driver de video "dummy" do SDL
-    if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then export SDL_VIDEODRIVER=dummy; fi
-    "$DIST/vela" --privado --captura "$DIST/teste-inicio.bmp" --espera 5000
-    [ -s "$DIST/teste-inicio.bmp" ] || { echo "o vela nao abriu corretamente" >&2; exit 1; }
-    echo "  janela abriu e desenhou: $DIST/teste-inicio.bmp"
+    step "Testes"
+    cargo test --workspace
+    step "Teste do navegador: pagina inicial desenhada (sem janela)"
+    "$DIST/vela" --privado --captura "$DIST/teste-inicio.png" --espera 3000
+    [ -s "$DIST/teste-inicio.png" ] || { echo "o vela nao desenhou a pagina inicial" >&2; exit 1; }
+    echo "  ok: $DIST/teste-inicio.png"
+fi
+
+if [ "$PAGES" = 1 ]; then
+    step "Paginas de teste (tests/pages): JavaScript 53/53"
+    (cd tests/pages && exec python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1) &
+    SRV=$!
+    trap 'kill $SRV 2>/dev/null || true' EXIT
+    sleep 1
+    "$DIST/vela" --privado http://127.0.0.1:8765/js.html --log "$DIST/teste-js.log" --captura "$DIST/teste-js.png" --espera 15000
+    RES="$(grep -o 'RESUMO [0-9]*/[0-9]*' "$DIST/teste-js.log" | tail -1)"
+    echo "  $RES"
+    [ -n "$RES" ] && [ "$(echo "$RES" | awk -F'[ /]' '{print ($2==$3)}')" = 1 ] || { echo "js.html: ${RES:-nao terminou}" >&2; exit 1; }
+    for pg in grid css; do "$DIST/vela" --privado "http://127.0.0.1:8765/$pg.html" --captura "$DIST/teste-$pg.png" --espera 8000; done
+    kill $SRV 2>/dev/null || true
 fi
 
 if [ "$PULSAR" = 1 ]; then

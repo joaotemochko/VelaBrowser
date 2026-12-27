@@ -554,7 +554,8 @@ mk('HTMLImageElement', ['IMG'], [['src', 'src', 'u'], ['alt', 'alt'], ['srcset',
   get width() { return V.rect(this._id)[2] || parseInt(this.getAttribute('width')) || 0; }, set width(v) { this.setAttribute('width', v); },
   get height() { return V.rect(this._id)[3] || parseInt(this.getAttribute('height')) || 0; }, set height(v) { this.setAttribute('height', v); },
   get naturalWidth() { return V.rect(this._id)[2]; }, get naturalHeight() { return V.rect(this._id)[3]; },
-  get complete() { return true; }, get currentSrc() { return this.src; }, decode() { return Promise.resolve(); } });
+  get complete() { return V.imgState(this._id) !== 0; }, get currentSrc() { return this.src; },
+  decode() { return V.imgState(this._id) === 1 ? Promise.resolve() : new Promise((ok, no) => { this.addEventListener('load', () => ok(), { once: true }); this.addEventListener('error', () => no(new DOMException('decode', 'EncodingError')), { once: true }); }); } });
 mk('HTMLInputElement', ['INPUT'], [['name', 'name'], ['placeholder', 'placeholder'], ['disabled', 'disabled', 'b'],
   ['readOnly', 'readonly', 'b'], ['required', 'required', 'b'], ['multiple', 'multiple', 'b'], ['autofocus', 'autofocus', 'b'],
   ['autocomplete', 'autocomplete'], ['min', 'min'], ['max', 'max'], ['step', 'step'], ['pattern', 'pattern'],
@@ -781,6 +782,29 @@ class HTMLDocument extends Document {}
 
 // --------------------------------------------------------------- URL
 const URL_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*:)(?:\/\/(?:([^\/?#@]*)@)?(\[[^\]]*\]|[^\/?#:]*)(?::(\d*))?)?([^?#]*)(\?[^#]*)?(#.*)?$/;
+/* RFC 3986 para qualquer esquema (o webpack usa new URL(caminho, "x:/")) */
+function resolveGeneric(base, ref) {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(ref)) return ref;
+  const m = URL_RE.exec(base);
+  if (!m) return null;
+  const scheme = m[1], auth = m[3] !== undefined ? '//' + (m[2] ? m[2] + '@' : '') + m[3] + (m[4] ? ':' + m[4] : '') : '';
+  const bpath = m[5] || '', bquery = m[6] || '';
+  const dots = p => {
+    const out = [];
+    for (const seg of p.split('/')) { if (seg === '..') { if (out.length > 1) out.pop(); } else if (seg !== '.') out.push(seg); }
+    let r = out.join('/'); if (/\/\.\.?$/.test(p) && !r.endsWith('/')) r += '/';
+    return r;
+  };
+  if (ref.startsWith('//')) return scheme + ref;
+  if (ref === '') return scheme + auth + bpath + bquery;
+  if (ref[0] === '#') return scheme + auth + bpath + bquery + ref;
+  if (ref[0] === '?') return scheme + auth + bpath + ref;
+  const [rp, ...rest] = ref.split(/(?=[?#])/);
+  const tail = rest.join('');
+  if (rp[0] === '/') return scheme + auth + dots(rp) + tail;
+  const dir = bpath.includes('/') ? bpath.slice(0, bpath.lastIndexOf('/') + 1) : (auth ? '/' : '');
+  return scheme + auth + dots(dir + rp) + tail;
+}
 class URLSearchParams {
   constructor(init = '') {
     this._l = [];
@@ -817,7 +841,10 @@ class URL {
   constructor(u, base) {
     u = String(u).trim();
     let abs;
-    if (base !== undefined) abs = V.resolve(String(base instanceof URL ? base.href : base), u);
+    if (base !== undefined) {
+      const b = String(base instanceof URL ? base.href : base);
+      abs = (/^https?:/i.test(b) && V.resolve(b, u)) || resolveGeneric(b, u);    /* bases de esquema qualquer ("x:/", "blob:") */
+    }
     else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) abs = u;
     if (!abs || !URL_RE.test(abs)) throw new TypeError('Invalid URL: ' + u);
     this._set(abs);
@@ -1193,7 +1220,13 @@ const winProps = {
   alert(m) { V.alert(m === undefined ? '' : String(m)); },
   confirm(m) { V.alert(String(m)); return true; },
   prompt() { return null; },
-  open(u) { if (u) navigateTo(u); return null; },
+  open(u, target) {
+    if (!u) return null;
+    const href = new URL(String(u), V.url()).href;
+    /* _self/_top/_parent: mesma aba; o resto: aba nova (o Vela nao tem janelas filhas) */
+    if (target === '_self' || target === '_top' || target === '_parent') navigateTo(href); else V.openTab(href);
+    return null;
+  },
   close() {}, focus() {}, blur() {}, print() {}, stop() {}, moveTo() {}, resizeTo() {},
   postMessage(data, origin) { setTimeout(() => G.dispatchEvent(new MessageEvent('message', { data, origin: location.origin, source: G })), 0); },
   scrollTo(x, y) { if (typeof x === 'object' && x) y = x.top; V.scrollTo(+y || 0); },

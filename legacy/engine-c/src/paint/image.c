@@ -20,15 +20,26 @@
 
 #define MAX_IMAGES 120
 #define MAX_PIXELS (1024 * 1024)                   /* por imagem (reduz se passar) */
-#define BUDGET     ((size_t)24 * 1024 * 1024)      /* pixels de todas as imagens */
+#define BUDGET     ((size_t)96 * 1024 * 1024)      /* pixels de todas as imagens, de todas as abas */
 
-static Image* images = NULL;
-static int nimages = 0;
+/* imagens de uma aba: so o conjunto ativo e consultado pelo layout, mas as
+ * entregas atrasadas de abas em segundo plano caem no conjunto certo */
+struct ImageSet { Image* list; int count; int inflight; int changed; u32 finished; };
+static ImageSet default_set;
+static ImageSet* cur_set = &default_set;
+#define images   (cur_set->list)
+#define nimages  (cur_set->count)
 static size_t used = 0;                 /* bytes de pixels (workers decodificam em paralelo) */
 static Mutex budget_lock = MUTEX_INIT;
-static int inflight = 0;                /* imagens ainda baixando/decodificando */
 
 /* reserva `bytes` do orcamento; 0 se nao cabe */
+static void budget_give(size_t bytes){
+    mutex_lock(&budget_lock);
+    used = used > bytes ? used - bytes : 0;
+    mutex_unlock(&budget_lock);
+}
+static size_t image_bytes(const Image* im){ return im->px ? (size_t)im->pw * (size_t)im->ph * 4 : 0; }
+static void image_free(Image* im){ budget_give(image_bytes(im)); free(im->px); free(im); }
 static int budget_take(size_t bytes){
     mutex_lock(&budget_lock);
     int ok = used + bytes <= BUDGET;
@@ -42,16 +53,16 @@ static int budget_take(size_t bytes){
  * ficam "orfas" e sao liberadas na entrega (um worker pode estar usando). */
 typedef struct { Req rq; Image* im; int ok; } ImgReq;             /* Req primeiro */
 typedef struct { Task t; Image* im; char* src; u32 color; int ok; } SvgTask;
-static int changed = 0;
 static int decode(Image* im, const u8* data, int len);
 static int decode_svg(Image* im, const char* data, int len, u32 color);
 
 static void img_finish(Image* im, int ok){
-    inflight--;
-    if(im->orphan){ free(im->px); free(im); return; }
+    if(im->set) im->set->inflight--;
+    if(im->orphan){ image_free(im); return; }
     im->state = ok ? 1 : 2;
-    if(ok) changed = 1;
+    if(im->set){ im->set->finished++; if(ok) im->set->changed = 1; }
 }
+u32 image_finished(void){ return cur_set->finished; }
 static void img_run(Task* t){
     ImgReq* q = (ImgReq*)t;
     Resp* r = &q->rq.f.r;
@@ -129,12 +140,12 @@ Image* image_get(const char* url){
         if(nimages >= MAX_IMAGES * 2) return NULL;
         Image* im = (Image*)calloc(1, sizeof *im);
         snprintf(im->url, sizeof im->url, "%s", key);
-        im->next = images; images = im;
+        im->next = images; images = im; im->set = cur_set;
         nimages++;
         DataTask* q = (DataTask*)calloc(1, sizeof *q);
         q->t.run = data_run; q->t.done = data_done;
         q->im = im; q->src = strdup(url);
-        inflight++;
+        cur_set->inflight++;
         work_hold();
         work_submit(&q->t);
         return im;
@@ -146,7 +157,7 @@ Image* image_get(const char* url){
     snprintf(im->url, sizeof im->url, "%s", url);
     /* no fim da lista: carrega na ordem do documento */
     Image** pp = &images; while(*pp) pp = &(*pp)->next;
-    *pp = im;
+    *pp = im; im->set = cur_set;
     nimages++;
     ImgReq* q = (ImgReq*)calloc(1, sizeof *q);
     Req* r = req_new(url, 1);
@@ -155,15 +166,15 @@ Image* image_get(const char* url){
     q->rq.rtype = VELA_RT_IMAGE;
     q->rq.task.run = img_run; q->rq.task.done = img_done;
     q->im = im;
-    inflight++;
+    cur_set->inflight++;
     net_submit(&q->rq);
     return im;
 }
 
-int image_pending(void){ return inflight > 0; }
+int image_pending(void){ return cur_set->inflight > 0; }
 
 /* alguma imagem chegou desde a ultima chamada? (refazer o layout) */
-int image_pump(void){ int c = changed; changed = 0; return c; }
+int image_pump(void){ int c = cur_set->changed; cur_set->changed = 0; return c; }
 
 /* ------------------------------------------------------------------ SVG */
 static int is_svg(const u8* d, int len){
@@ -220,12 +231,12 @@ Image* image_svg_inline(const char* key, const char* svg, int len, u32 color){
     if(nimages >= MAX_IMAGES * 2) return NULL;
     Image* im = (Image*)calloc(1, sizeof *im);
     snprintf(im->url, sizeof im->url, "%s", key);
-    im->next = images; images = im;
+    im->next = images; images = im; im->set = cur_set;
     nimages++;
     SvgTask* q = (SvgTask*)calloc(1, sizeof *q);
     q->t.run = svg_run; q->t.done = svg_done;
     q->im = im; q->src = strndup(svg, (size_t)len); q->color = color;
-    inflight++;
+    cur_set->inflight++;
     work_hold();
     work_submit(&q->t);
     return im;
@@ -310,13 +321,44 @@ void image_reset(void){
     Image* im = images;
     while(im){
         Image* n = im->next;
-        if(im->state == 0) im->orphan = 1;            /* ainda em voo: libera na entrega */
-        else { free(im->px); free(im); }
+        if(im->state == 0){ im->orphan = 1; im->set = NULL; }   /* ainda em voo: libera na entrega */
+        else image_free(im);
         im = n;
     }
     images = NULL; nimages = 0;
-    mutex_lock(&budget_lock); used = 0; mutex_unlock(&budget_lock);
-    changed = 0;
+    cur_set->inflight = 0; cur_set->changed = 0;
+}
+
+ImageSet* image_set_new(void){ return (ImageSet*)calloc(1, sizeof(ImageSet)); }
+ImageSet* image_set_swap(ImageSet* s){ ImageSet* old = cur_set; cur_set = s ? s : &default_set; return old; }
+void image_set_free(ImageSet* s){
+    if(!s) return;
+    ImageSet* old = image_set_swap(s);
+    image_reset();
+    image_set_swap(old == s ? &default_set : old);
+    if(s != &default_set) free(s);
+}
+size_t image_set_bytes(ImageSet* s){
+    size_t n = 0;
+    for(Image* im = (s ? s : cur_set)->list; im; im = im->next) n += image_bytes(im);
+    return n;
+}
+
+/* pede de novo as imagens que falharam (ex.: canceladas quando outra aba navegou) */
+void image_retry_failed(void){
+    for(Image* im = images; im; im = im->next){
+        if(im->state != 2 || (!str_istarts(im->url, "http://") && !str_istarts(im->url, "https://"))) continue;
+        im->state = 0;
+        ImgReq* q = (ImgReq*)calloc(1, sizeof *q);
+        Req* r = req_new(im->url, 1);
+        q->rq = *r; free(r);
+        q->rq.f.url = q->rq.url;
+        q->rq.rtype = VELA_RT_IMAGE;
+        q->rq.task.run = img_run; q->rq.task.done = img_done;
+        q->im = im;
+        cur_set->inflight++;
+        net_submit(&q->rq);
+    }
 }
 
 /* fundo/mascara: a imagem em ladrilhos de tw x th a partir de (ox, oy),

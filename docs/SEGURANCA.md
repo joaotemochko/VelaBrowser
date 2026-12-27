@@ -21,8 +21,9 @@ o Vela se defende, o que foi medido e o que ainda falta.
 
 ```
 disco      cookies.vela  = XChaCha20-Poly1305( pote )             só cookies não sensíveis
-           master.key    = DPAPI( TPM_RSA( chave mestra ) )        Windows ("TPM + DPAPI")
-                         = arquivo 0600                            Linux (por enquanto)
+           historico.vela= XChaCha20-Poly1305( histórico )        mesma chave do perfil
+           master.key    = DPAPI( verif · TPM_RSA( chave ) )       Windows ("TPM + DPAPI")
+                         = vínculo machine-id+UID, arquivo 0600    Linux (por enquanto)
 processo   DACL restrita + mitigações (Windows) | não-dumpável (Linux)
 memória    chave do pote: página travada, PAGE_NOACCESS, entre páginas-guarda
            valores: cifrados um a um, AAD = domínio|caminho|nome|partição
@@ -87,6 +88,35 @@ Rode `vela-tool security` (ou `scripts/build.ps1 -Security`,
 `scripts/build.sh --security`) para repetir. Os testes automáticos cobrem
 sessões fora do disco, reabertura do perfil, migração v1→v2, TPM e páginas
 `NOACCESS` (verificadas por `VirtualQuery`).
+
+## O `vela.exe` em outros PCs: TPM e perfil
+
+**O executável não leva chave nenhuma.** A chave é criada na primeira vez que o
+Vela abre, **em cada PC e para cada usuário**:
+
+```
+PC da Maria, conta "maria"                 PC do João, conta "joao"
+  TPM da Maria: chave RSA "Vela-Master-      TPM do João: outra chave RSA,
+  Wrap-v1" (por usuário, não exportável)     gerada no chip dele
+  master.key = DPAPI_maria( verif ·          master.key = DPAPI_joao( verif ·
+               TPM_maria(chave A) )                       TPM_joao(chave B) )
+  cookies/histórico cifrados com A           cookies/histórico cifrados com B
+```
+
+| Situação | O que o Vela faz |
+|---|---|
+| Distribuir o mesmo `vela.exe` | cada pessoa ganha a própria chave, no próprio TPM. Nada do PC de quem compilou vai junto: o binário foi conferido e não contém caminhos nem nome de usuário |
+| Copiar a pasta do perfil para outro PC | o Vela de lá **não abre** cookies nem histórico: a DPAPI recusa, ou o TPM não tem a chave, ou decifra sem dar erro mas a **verificação da chave** (SHA-256 truncado) não confere. O perfil copiado vai, intacto, para `bloqueado-<data>/` e um perfil novo, preso ao TPM local, é criado (`VELA_INIT_FOREIGN_LOCKED`) |
+| Outra conta do Windows no mesmo PC | a DPAPI é de outra conta: bloqueado do mesmo jeito |
+| PC sem TPM | só DPAPI (ainda presa a usuário + PC, mas a DPAPI pode ser aberta offline com a senha do usuário; com TPM, não) |
+| TPM ocupado ou reiniciando | sessão só em memória, **sem tocar no disco** (`VELA_INIT_MEMORY_ONLY`), para nunca bloquear um perfil legítimo por engano |
+| TPM limpo / Windows reinstalado | o perfil antigo vira "de outro PC" e é bloqueado; as sessões terminam, como esperado |
+| Linux (ainda sem TPM) | chave vinculada a `/etc/machine-id` + UID: uma cópia em outro PC ou conta é bloqueada. Não é segredo contra quem já está nesse PC (para isso: TPM, no roteiro) |
+
+Testes automáticos: `foreign_tpm_profile_is_locked_not_opened` simula o "outro PC"
+com outra chave de TPM real, e `foreign_user_profile_is_locked` simula outra conta.
+O histórico usa o mesmo mecanismo dos cookies (`vela_profile_save`), então ele é
+bloqueado junto.
 
 ## Limites (o que **ainda não** está garantido)
 

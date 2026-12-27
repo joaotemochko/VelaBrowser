@@ -74,6 +74,24 @@ const char* host_profile_dir(void){
     }
     return dir;
 }
+/* falha (acesso invalido etc.): grava excecao e pilha no log para o addr2line */
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep){
+    void* frames[48];
+    USHORT n = RtlCaptureStackBackTrace(0, 48, frames, NULL);
+    uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+    fprintf(stdout, "[vela] FALHA: excecao 0x%08lx em +0x%llx (le/escreve 0x%llx)\n",
+            ep->ExceptionRecord->ExceptionCode,
+            (unsigned long long)((uintptr_t)ep->ExceptionRecord->ExceptionAddress - base),
+            (unsigned long long)(ep->ExceptionRecord->NumberParameters > 1 ? ep->ExceptionRecord->ExceptionInformation[1] : 0));
+    for(USHORT i = 0; i < n; i++){
+        uintptr_t a = (uintptr_t)frames[i];
+        if(a >= base && a < base + 0x10000000) fprintf(stdout, "[vela]   +0x%llx\n", (unsigned long long)(a - base));
+    }
+    fflush(stdout);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+void host_crash_handler(void){ SetUnhandledExceptionFilter(crash_filter); }
+
 void host_message(const char* title, const char* text){
     wchar_t wt[256], wx[2048];
     MultiByteToWideChar(CP_UTF8, 0, title, -1, wt, 256);

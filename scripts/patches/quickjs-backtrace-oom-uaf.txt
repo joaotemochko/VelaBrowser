@@ -1,0 +1,31 @@
+third_party/quickjs/quickjs.c
+build_backtrace() escreve no objeto de erro sem segurar uma referencia. Se
+faltar memoria no meio (JS_NewString -> "out of memory"), o JS_Throw do erro
+de memoria libera a excecao pendente -- que e justamente esse objeto -- e o
+resto da funcao escreve em memoria liberada (use-after-free; globo.com
+derrubava o navegador ao bater no limite de heap). Com o patch a funcao
+segura o objeto durante todo o trabalho.
+--- antes
+static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
+                            const char *filename, int line_num, int col_num,
+                            int backtrace_flags)
+{
+--- depois
+static void build_backtrace1(JSContext *ctx, JSValueConst error_obj,
+                             const char *filename, int line_num, int col_num,
+                             int backtrace_flags);
+/* vela: segura error_obj (um "out of memory" no meio o liberaria) */
+static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
+                            const char *filename, int line_num, int col_num,
+                            int backtrace_flags)
+{
+    JSValue obj = JS_DupValue(ctx, error_obj);
+    build_backtrace1(ctx, obj, filename, line_num, col_num, backtrace_flags);
+    JS_FreeValue(ctx, obj);
+}
+
+static void build_backtrace1(JSContext *ctx, JSValueConst error_obj,
+                             const char *filename, int line_num, int col_num,
+                             int backtrace_flags)
+{
+--- fim

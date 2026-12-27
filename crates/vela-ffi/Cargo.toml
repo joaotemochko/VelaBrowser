@@ -23,4 +23,5 @@ vela-url = { workspace = true }
 vela-vault = { workspace = true }
 vela-cookies = { workspace = true }
 vela-shield = { workspace = true }
+vela-tabs = { workspace = true }
 zeroize = { workspace = true }

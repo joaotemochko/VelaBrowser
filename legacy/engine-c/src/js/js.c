@@ -343,6 +343,12 @@ ARGS(n_log){
     FREE(m);
     return JS_UNDEFINED;
 }
+ARGS(n_open_tab){
+    UNUSED; CSTR(u, 0);
+    if(u && (str_istarts(u, "http://") || str_istarts(u, "https://"))) vela_open_tab(u, 0);   /* adiado para o laco */
+    FREE(u);
+    return JS_UNDEFINED;
+}
 ARGS(n_alert){
     UNUSED; CSTR(m, 0);
     vela_status(m ? m : "");          /* aparece num balao na janela */
@@ -392,6 +398,14 @@ ARGS(n_viewport){
     return a;
 }
 ARGS(n_scroll_to){ UNUSED; int32_t y = 0; JS_ToInt32(c, &y, argv[0]); vela_scroll_to(y); return JS_UNDEFINED; }
+/* estado da imagem de um <img>: 0 carregando (ou sem imagem ainda), 1 ok, 2 erro */
+ARGS(n_img_state){
+    UNUSED; int id = 0; JS_ToInt32(c, &id, argv[0]);
+    Node* n = dom_get(doc, id);
+    if(!n || !n->img) return JS_NewInt32(c, n && !dom_attr(n, "src") && !dom_attr(n, "srcset") ? 2 : 0);
+    return JS_NewInt32(c, n->img->state);
+}
+ARGS(n_css_supports){ UNUSED; CSTR(q, 0); int r = q ? css_supports(q, (int)q_len) : 0; FREE(q); return JS_NewBool(c, r); }
 ARGS(n_media){ UNUSED; CSTR(q, 0); int r = q ? css_media_ok(q, (int)q_len) : 0; FREE(q); return JS_NewBool(c, r); }
 ARGS(n_focus){ UNUSED; Node* n = N(c, argv[0]); if(n){ doc->focus = (dom_is(n, "input") || dom_is(n, "textarea")) ? n : NULL; dirty(); } return JS_UNDEFINED; }
 ARGS(n_focused){ UNUSED; (void)argv; return ID(doc->focus); }
@@ -437,9 +451,9 @@ static const struct { const char* name; JSCFunction* fn; int n; } NATIVES[] = {
     {"checked", n_checked, 1}, {"setChecked", n_set_checked, 2}, {"clone", n_clone, 2}, {"doc", n_doc, 0},
     {"url", n_url, 0}, {"setUrl", n_set_url, 1}, {"resolve", n_resolve, 2}, {"navigate", n_navigate, 1},
     {"back", n_back, 0}, {"title", n_title, 0}, {"setTitle", n_set_title, 1}, {"log", n_log, 2},
-    {"alert", n_alert, 1}, {"now", n_now, 0}, {"fetch", n_fetch, 4}, {"cookie", n_cookie, 0},
+    {"alert", n_alert, 1}, {"openTab", n_open_tab, 1}, {"now", n_now, 0}, {"fetch", n_fetch, 4}, {"cookie", n_cookie, 0},
     {"setCookie", n_set_cookie, 1}, {"viewport", n_viewport, 0}, {"scrollTo", n_scroll_to, 1},
-    {"media", n_media, 1}, {"focus", n_focus, 1}, {"focused", n_focused, 0}, {"hit", n_hit, 2},
+    {"media", n_media, 1}, {"cssSupports", n_css_supports, 1}, {"imgState", n_img_state, 1}, {"focus", n_focus, 1}, {"focused", n_focused, 0}, {"hit", n_hit, 2},
     {"submit", n_submit, 1}, {"currentScript", n_current_script, 0}, {"write", n_write, 1},
     {"random", n_random, 1},
 };
@@ -492,9 +506,44 @@ static char* mod_normalize(JSContext* c, const char* base, const char* name, voi
     return js_strdup(c, out);
 }
 
+/* data:[tipo][;base64],conteudo -> texto (modulos importados de data: URL) */
+static int b64v(int ch){ return ch >= 'A' && ch <= 'Z' ? ch - 'A' : ch >= 'a' && ch <= 'z' ? ch - 'a' + 26 : ch >= '0' && ch <= '9' ? ch - '0' + 52 : ch == '+' || ch == '-' ? 62 : ch == '/' || ch == '_' ? 63 : -1; }
+static int data_url_body(const char* url, Buf* out){
+    const char* comma = strchr(url, ',');
+    if(!str_istarts(url, "data:") || !comma) return 0;
+    int b64 = 0;
+    for(const char* p = url; p + 7 <= comma; p++) if(str_istarts(p, ";base64")){ b64 = 1; break; }
+    const char* s = comma + 1;
+    if(b64){
+        u32 acc = 0; int bits = 0;
+        for(; *s; s++){ int v = b64v((u8)*s); if(v < 0) continue; acc = (acc << 6) | (u32)v; bits += 6; if(bits >= 8){ bits -= 8; buf_putc(out, (char)((acc >> bits) & 0xFF)); } }
+    } else {
+        for(; *s; s++){
+            if(*s == '%' && s[1] && s[2]){ char h[3] = { s[1], s[2], 0 }; buf_putc(out, (char)strtol(h, NULL, 16)); s += 2; }
+            else buf_putc(out, *s);
+        }
+    }
+    return 1;
+}
+
+int js_data_url(const char* url, Buf* out){ return data_url_body(url, out); }
+
 static JSModuleDef* mod_loader(JSContext* c, const char* name, void* o){
     (void)o;
     Resp r;
+    if(str_istarts(name, "data:")){
+        Buf b = {0};
+        if(!data_url_body(name, &b)){ JS_ThrowReferenceError(c, "data: URL invalida"); return NULL; }
+        buf_putc(&b, 0); b.n--;                 /* o QuickJS exige NUL no fim */
+        JSValue f = JS_Eval(c, b.p, (size_t)b.n, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        buf_free(&b);
+        if(JS_IsException(f)) return NULL;
+        JSModuleDef* m = (JSModuleDef*)JS_VALUE_GET_PTR(f);
+        JSValue meta = JS_GetImportMeta(c, m);
+        JS_SetPropertyStr(c, meta, "url", JS_NewString(c, name));
+        JS_FreeValue(c, meta); JS_FreeValue(c, f);
+        return m;
+    }
     if(!net_fetch(name, "GET", NULL, 0, NULL, &r) || r.status != 200){
         resp_free(&r);
         JS_ThrowReferenceError(c, "nao foi possivel carregar o modulo '%s'", name);
@@ -564,14 +613,23 @@ void js_start(Doc* d){
     js_status[0] = 0;
     rt = JS_NewRuntime();
     if(!rt) return;
-    /* limite do heap do JS: ~60% da memoria livre (entre 24 e 160 MB) */
     SysInfo si; memset(&si, 0, sizeof si); sys_sysinfo(&si);
+#ifdef VELA_HOST
+    /* desktop: ate 1 GB por aba (no maximo 25% da RAM), como os outros navegadores */
+    u64 lim = si.mem_total_kb * 1024 / 4;
+    if(lim < 256u * 1024 * 1024) lim = 256u * 1024 * 1024;
+    if(lim > 1024u * 1024 * 1024) lim = 1024u * 1024 * 1024;
+    size_t stack = 8u << 20;                        /* as threads do host tem 16 MB */
+#else
+    /* Pulsar: ~60% da memoria livre (entre 24 e 160 MB) */
     u64 lim = (u64)si.mem_free_kb * 1024 * 6 / 10;
     if(lim < 24u * 1024 * 1024) lim = 24u * 1024 * 1024;
     if(lim > 160u * 1024 * 1024) lim = 160u * 1024 * 1024;
+    size_t stack = 640 * 1024;
+#endif
     JS_SetMemoryLimit(rt, (size_t)lim);
-    printf("[vela] JS: limite de memoria %u MB (livre: %u MB)\n", (unsigned)(lim >> 20), si.mem_free_kb / 1024);
-    JS_SetMaxStackSize(rt, 640 * 1024);
+    printf("[vela] JS: limite de memoria %u MB (livre: %u MB)\n", (unsigned)(lim >> 20), (unsigned)(si.mem_free_kb / 1024));
+    JS_SetMaxStackSize(rt, stack);
     JS_SetInterruptHandler(rt, interrupt, NULL);
     JS_SetModuleLoaderFunc(rt, mod_normalize, mod_loader, NULL);
     JS_SetHostPromiseRejectionTracker(rt, rejection, NULL);
@@ -695,4 +753,45 @@ int js_eval_url(const char* code){
     run_jobs();
     deadline = 0;
     return 1;
+}
+
+/* --------------------------------------------------------------- abas
+ * Cada aba tem o seu runtime QuickJS. Ao trocar de aba o estado deste
+ * modulo e guardado na aba e o da outra volta; so a aba ativa roda JS. */
+struct JsState {
+    JSRuntime* rt; JSContext* ctx; u64 deadline;
+    Node* cur_script; Node* write_after; int loading;
+    int* script_q; int nscript_q, cscript_q;
+    struct { char* key; char* url; } imap[64]; int nimap;
+};
+
+JsState* js_state_save(void){
+    JsState* s = (JsState*)calloc(1, sizeof *s);
+    s->rt = rt; s->ctx = ctx; s->deadline = deadline;
+    s->cur_script = cur_script; s->write_after = write_after; s->loading = loading;
+    s->script_q = script_q; s->nscript_q = nscript_q; s->cscript_q = cscript_q;
+    memcpy(s->imap, imap, sizeof imap); s->nimap = nimap;
+    rt = NULL; ctx = NULL; deadline = 0; cur_script = write_after = NULL; loading = 0;
+    script_q = NULL; nscript_q = cscript_q = 0;
+    memset(imap, 0, sizeof imap); nimap = 0;
+    return s;
+}
+
+void js_state_restore(JsState* s){
+    if(!s) return;
+    js_state_free(js_state_save());                /* o que estava ativo (normalmente vazio) */
+    rt = s->rt; ctx = s->ctx; deadline = s->deadline;
+    cur_script = s->cur_script; write_after = s->write_after; loading = s->loading;
+    script_q = s->script_q; nscript_q = s->nscript_q; cscript_q = s->cscript_q;
+    memcpy(imap, s->imap, sizeof imap); nimap = s->nimap;
+    free(s);
+}
+
+void js_state_free(JsState* s){
+    if(!s) return;
+    if(s->ctx) JS_FreeContext(s->ctx);
+    if(s->rt) JS_FreeRuntime(s->rt);
+    free(s->script_q);
+    for(int i = 0; i < s->nimap; i++){ free(s->imap[i].key); free(s->imap[i].url); }
+    free(s);
 }

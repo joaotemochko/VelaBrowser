@@ -101,8 +101,8 @@ $(BUILD)/tp/brotli/%.o: $(TP)/brotli/%.c
 $(BUILD)/embed$(if $(filter Windows_NT,$(OS)),.exe,): host/embed.c
 	$(call MKDIR,$(BUILD))
 	$(CC) -O1 -o $@ $<
-$(BUILD)/prelude_js.c: src/js/prelude.js $(BUILD)/embed$(if $(filter Windows_NT,$(OS)),.exe,)
-	$(call RUN,$(BUILD)/embed) src/js/prelude.js $@ vela_prelude
+$(BUILD)/prelude_js.c: src/js/prelude.js src/js/prelude_compat.js $(BUILD)/embed$(if $(filter Windows_NT,$(OS)),.exe,)
+	$(call RUN,$(BUILD)/embed) src/js/prelude.js $@ vela_prelude src/js/prelude_compat.js
 $(BUILD)/prelude_js.o: $(BUILD)/prelude_js.c
 	$(CC) -O1 -c $< -o $@
 

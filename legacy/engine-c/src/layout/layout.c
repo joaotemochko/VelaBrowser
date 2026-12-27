@@ -13,6 +13,7 @@
  * Nas medidas min/max-content os floats contam como inline-blocks.
  * Simplificacoes: rowspan conta 1. */
 #include "vela.h"
+#include "grid.h"
 
 #define BIG 100000
 static DList* DL;                 /* NULL = so medindo */
@@ -212,12 +213,36 @@ static i32 attr_px(const Node* e, const char* name){
 }
 
 /* tamanho do conteudo de um elemento substituido */
+/* altura definida do bloco de conteudo de `e` (para height: N%), ou -1.
+ * Definida = height em px, % de um ancestral definido, ou a janela (html/body). */
+static i32 definite_h(const Node* e, int depth){
+    if(!e || e->type != N_ELEM || !e->cs || depth > 32) return -1;
+    if(e->defh_gen == lgen) return e->defh;       /* o layout deste passo ja sabe (inclui flex/grid esticados) */
+    const Style* s = e->cs;
+    i32 vpad = s->border_w[0] + s->border_w[2] + (s->padding[0].kind == L_VAL && !s->padding[0].pct ? s->padding[0].px : 0)
+             + (s->padding[2].kind == L_VAL && !s->padding[2].pct ? s->padding[2].px : 0);
+    i32 h = -1;
+    if(s->height.kind == L_VAL && !s->height.pct) h = s->height.px - (s->box_border ? vpad : 0);
+    else if(s->height.kind == L_VAL && s->height.pct){
+        i32 ph = (dom_is(e, "html") || !e->parent) ? VH : definite_h(e->parent, depth + 1);
+        if(ph >= 0) h = len_res(s->height, ph) - (s->box_border ? vpad : 0);
+    } else if(s->position == POS_ABSOLUTE || s->position == POS_FIXED){
+        /* top + bottom definidos: altura = bloco - top - bottom */
+        if(s->inset[0].kind == L_VAL && s->inset[2].kind == L_VAL){
+            i32 ph = s->position == POS_FIXED ? VH : definite_h(e->parent, depth + 1);
+            if(ph >= 0) h = ph - len_res(s->inset[0], ph) - len_res(s->inset[2], ph) - vpad;
+        }
+    } else if(dom_is(e, "html")) h = VH;
+    return h < 0 ? -1 : h;
+}
+
 static void replaced_size(Node* e, i32 cbw, i32* w, i32* h){
     Style* s = e->cs;
     FontInst* f = sfont(s);
     i32 lh = line_h(s, f);
     i32 cw = s->width.kind == L_VAL ? len_res(s->width, cbw) : -1;
     i32 ch = s->height.kind == L_VAL && !s->height.pct ? s->height.px : -1;
+    if(s->height.kind == L_VAL && s->height.pct){ i32 ph = definite_h(e->parent, 0); if(ph >= 0) ch = len_res(s->height, ph) - (s->box_border ? 0 : 0); }
     i32 hpad = res(s->padding[1], cbw) + res(s->padding[3], cbw) + s->border_w[1] + s->border_w[3];
     i32 vpad = res(s->padding[0], cbw) + res(s->padding[2], cbw) + s->border_w[0] + s->border_w[2];
     if(s->box_border){ if(cw >= 0) cw -= hpad; if(ch >= 0) ch -= vpad; if(cw < 0 && s->width.kind == L_VAL) cw = 0; }
@@ -227,6 +252,9 @@ static void replaced_size(Node* e, i32 cbw, i32* w, i32* h){
         if(e->img && e->img->state == 1){ iw = e->img->w; ih = e->img->h; }
         if(cw < 0) cw = attr_px(e, "width");
         if(ch < 0) ch = attr_px(e, "height");
+        if(s->aspect && (cw >= 0) != (ch >= 0)){
+            if(cw >= 0) ch = (i32)((i64)cw * 1000 / s->aspect); else cw = (i32)((i64)ch * s->aspect / 1000);
+        }
         if(cw < 0 && ch < 0){
             if(iw){ cw = iw; ch = ih; }
             else {
@@ -316,7 +344,19 @@ static void emit_replaced(Node* e, i32 cx, i32 cy, i32 cw, i32 ch){
     if(!strcmp(t, "img") || (!strcmp(t, "input") && str_ieq(input_type(e), "image"))){
         if(e->img && e->img->state == 1){
             DItem* d = emit(DL_IMAGE);
-            if(d){ d->x = cx; d->y = cy; d->w = cw; d->h = ch; d->img = e->img; d->node = e; d->alpha = (u8)s->opacity; }
+            if(d){
+                d->x = cx; d->y = cy; d->w = cw; d->h = ch; d->img = e->img; d->node = e; d->alpha = (u8)s->opacity;
+                i32 iw = e->img->w, ih = e->img->h;
+                if(s->object_fit == 1) d->radius = 1;                         /* cover: recorta no centro */
+                else if(s->object_fit >= 2 && iw > 0 && ih > 0 && cw > 0 && ch > 0){
+                    /* contain / none / scale-down: imagem inteira, centrada na caixa */
+                    i64 w = iw, h = ih;
+                    int fit = s->object_fit == 2 || (s->object_fit == 4 && (iw > cw || ih > ch));
+                    if(fit){ if((i64)cw * ih < (i64)ch * iw){ w = cw; h = (i64)ih * cw / iw; } else { h = ch; w = (i64)iw * ch / ih; } }
+                    if(w > cw){ w = cw; } if(h > ch){ h = ch; }
+                    d->x = cx + (cw - (i32)w) / 2; d->y = cy + (ch - (i32)h) / 2; d->w = (i32)w; d->h = (i32)h;
+                }
+            }
         } else {
             const char* alt = dom_attr(e, "alt");
             if(alt && *alt) emit_text(cx + 2, ty, f, alt, (int)strlen(alt), 0xFF808080, e);
@@ -471,7 +511,10 @@ static void layout_abs(Pend p){
         i32 rest = cw - L - R - bw; if(rest > 0) x += rest / 2 - ml;
     }
     i32 fh = -1;
+    i32 vpad_a = res(s->padding[0], cw) + res(s->padding[2], cw) + s->border_w[0] + s->border_w[2];
     if(hasT && hasB && s->height.kind != L_VAL) fh = ch - T - B;
+    else if(s->height.kind == L_VAL && s->height.pct && !is_replaced(n)) fh = len_res(s->height, ch) + (s->box_border ? 0 : vpad_a);
+    else if(s->height.kind == L_VAL && !s->height.pct && !is_replaced(n)) fh = s->height.px + (s->box_border ? 0 : vpad_a);
     i32 y;
     if(hasT) y = cy + T;
     else if(hasB){
@@ -950,14 +993,7 @@ static i32 layout_flow(Node* e, i32 cx, i32 cy, i32 cw, i32* extent){
 }
 
 /* ------------------------------------------------------------------- flex */
-typedef struct {
-    Node* n; int text;
-    i32 basis, mn, mx, maxw, w, h, ml, mr, mt, mb;
-    i32 grow, shrink;
-    int ml_auto, mr_auto;
-    u8 align;
-    i32 order;
-} FItem;
+/* FItem: em grid.h (compartilhado com o CSS Grid) */
 
 static i32 text_item_layout(Node* t, const Style* ps, Node* el, i32 x, i32 y, i32 w, i32* used){
     LB lb; lb_begin(&lb, ps, x, y, w);
@@ -1154,131 +1190,28 @@ static i32 layout_flex(Node* e, i32 cx, i32 cy, i32 cw, i32* extent){
     return y - cy;
 }
 
-/* ------------------------------------------------------------------- grid */
+/* ------------------------------------------------------------------- grid
+ * O algoritmo esta em grid.c; aqui ficam as pontes para o layout dos itens. */
+static i32 grid_res(Len l, i32 base){ return res(l, base); }
+static i32 grid_item_width(FItem* f, const Style* ps, i32 aw){
+    (void)ps;
+    if(f->text) return aw - f->ml - f->mr;
+    if(f->n->cs->width.kind == L_VAL) return -1;               /* largura propria */
+    return aw - f->ml - f->mr;
+}
+static i32 grid_layout_item(FItem* f, const Style* ps, Node* parent, i32 x, i32 y, i32 aw, i32 w, i32 fh, int measure_only){
+    if(measure_only){
+        DList* sv = DL; DL = NULL;
+        i32 h = item_layout(f, ps, parent, 0, 0, aw, w, fh);
+        DL = sv;
+        return h;
+    }
+    return item_layout(f, ps, parent, x, y, aw, w, fh);
+}
+static void grid_measure(FItem* f, const Style* ps, Node* parent){ item_measure(f, ps, parent); }
 static i32 layout_grid(Node* e, i32 cx, i32 cy, i32 cw, i32* extent){
-    Style* s = e->cs;
-    FItem* it; int n = collect_items(e, &it, cw);
-    i32 gap_c = res(s->gap_col, cw), gap_r = res(s->gap_row, cw);
-    /* trilhas: px, %, fr (auto conta como 1fr) */
-    i32 fixed_w[32]; i32 fr[32]; int nt = 0;
-    const char* g = s->grid_cols;
-    if(g && !str_istarts(g, "none")){
-        const char* p = g;
-        while(*p && nt < 32){
-            while(*p == ' ' || *p == ',') p++;
-            if(!*p) break;
-            if(*p == '['){ while(*p && *p != ']') p++; if(*p) p++; continue; }       /* nomes de linhas */
-            if(str_istarts(p, "repeat(")){
-                p += 7;
-                int count = 0, autofill = 0;
-                i32 minpx = 0;
-                if(str_istarts(p, "auto-fill") || str_istarts(p, "auto-fit")) autofill = 1;
-                else count = atoi(p);
-                while(*p && *p != ',') p++;
-                if(*p) p++;
-                const char* inner = p; int depth = 1;
-                while(*p && depth){ if(*p == '(') depth++; else if(*p == ')') depth--; if(depth) p++; }
-                int il = (int)(p - inner);
-                if(*p) p++;
-                const char* mm = NULL;
-                for(int k = 0; k + 7 <= il; k++) if(str_istarts(inner + k, "minmax(")){ mm = inner + k + 7; break; }
-                i32 tw = -1; int isfr = 0;
-                const char* v = mm ? mm : inner;
-                while(*v == ' ') v++;
-                if(str_istarts(v, "min(")) v += 4;
-                i32 num = (i32)atoi(v);
-                const char* u = v; while((*u >= '0' && *u <= '9') || *u == '.') u++;
-                if(str_istarts(u, "fr")) isfr = 1;
-                else if(str_istarts(u, "rem") || str_istarts(u, "em")) tw = num * 16;
-                else if(*u == '%') tw = num * cw / 100;
-                else if(str_istarts(u, "px")) tw = num;
-                minpx = tw;
-                if(mm){ isfr = 1; }
-                if(autofill){
-                    i32 m = minpx > 0 ? minpx : 200;
-                    count = (cw + gap_c) / (m + gap_c);
-                    if(count < 1) count = 1;
-                    if(cw >= BIG / 2) count = n > 0 ? n : 1;
-                }
-                if(count > 32) count = 32;
-                for(int k = 0; k < count && nt < 32; k++){
-                    fixed_w[nt] = isfr ? 0 : (tw < 0 ? 0 : tw); fr[nt] = isfr || tw < 0 ? 1 : 0; nt++;
-                }
-                continue;
-            }
-            const char* q = p; int depth = 0;
-            while(*q && (depth || (*q != ' '))){ if(*q == '(') depth++; else if(*q == ')') depth--; q++; }
-            i32 num = (i32)atoi(p);
-            const char* u = p; while((*u >= '0' && *u <= '9') || *u == '.') u++;
-            if(str_istarts(u, "fr")){ fixed_w[nt] = 0; fr[nt] = num > 0 ? num : 1; }
-            else if(str_istarts(u, "px")){ fixed_w[nt] = num; fr[nt] = 0; }
-            else if(str_istarts(u, "rem") || str_istarts(u, "em")){ fixed_w[nt] = num * 16; fr[nt] = 0; }
-            else if(*u == '%'){ fixed_w[nt] = num * cw / 100; fr[nt] = 0; }
-            else if(str_istarts(p, "minmax(")){
-                const char* c2 = strchr(p, ',');
-                int frr = c2 && strstr(c2, "fr") && strstr(c2, "fr") < q;
-                fixed_w[nt] = frr ? 0 : atoi(p + 7); fr[nt] = frr ? 1 : 0;
-            }
-            else { fixed_w[nt] = 0; fr[nt] = 1; }              /* auto, min-content... */
-            nt++;
-            p = q;
-        }
-    }
-    if(nt == 0){ nt = 1; fixed_w[0] = 0; fr[0] = 1; }
-    i32 colw[32], tot_fixed = 0, tot_fr = 0;
-    for(int k = 0; k < nt; k++){ tot_fixed += fixed_w[k]; tot_fr += fr[k]; }
-    i32 avail = cw - tot_fixed - gap_c * (nt - 1);
-    for(int k = 0; k < nt; k++){
-        colw[k] = fixed_w[k];
-        if(fr[k] && tot_fr) colw[k] += avail > 0 ? (i32)((i64)avail * fr[k] / tot_fr) : 0;
-    }
-    i32 y = cy;
-    int i = 0;
-    while(i < n){
-        /* uma linha da grade */
-        int col = 0, start = i;
-        i32 xs[64]; i32 ws[64]; int cnt = 0;
-        i32 x = cx;
-        while(i < n && col < nt && cnt < 64){
-            FItem* f = &it[i];
-            int span = 1;
-            if(!f->text){ i16 gs = f->n->cs->grid_span; if(gs == -1) span = nt; else if(gs > 1) span = gs; }
-            if(span > nt) span = nt;
-            if(col + span > nt && col > 0) break;
-            i32 w = 0;
-            for(int k = 0; k < span; k++) w += colw[col + k] + (k ? gap_c : 0);
-            xs[cnt] = x; ws[cnt] = w; cnt++;
-            x += w + gap_c;
-            col += span; i++;
-        }
-        i32 rh = 0, row_ext = 0;
-        for(int k = 0; k < cnt; k++){
-            FItem* f = &it[start + k];
-            DList* sv = DL; DL = NULL;
-            f->h = item_layout(f, s, e, 0, 0, ws[k], ws[k] - f->ml - f->mr, -1);
-            DL = sv;
-            i32 hh = f->h + f->mt + f->mb;
-            if(hh > rh) rh = hh;
-            i32 mn, mx;
-            if(f->text){ item_measure(f, s, e); mn = f->mn; mx = f->mx; } else measure(f->n, &mn, &mx);
-            row_ext += (cw >= BIG / 2 ? mx : mn) + (k ? gap_c : 0);
-        }
-        /* trilhas fixas contam pelo tamanho delas */
-        if(tot_fixed + gap_c * (nt - 1) > row_ext && !tot_fr) row_ext = tot_fixed + gap_c * (nt - 1);
-        if(row_ext > *extent) *extent = row_ext;
-        for(int k = 0; k < cnt; k++){
-            FItem* f = &it[start + k];
-            u8 al = f->align != 255 ? f->align : s->align_items;
-            i32 fh = al == AI_STRETCH && !f->text && f->n->cs->height.kind != L_VAL ? rh - f->mt - f->mb : -1;
-            i32 yy = y;
-            if(al == AI_CENTER) yy += (rh - f->h - f->mt - f->mb) / 2;
-            item_layout(f, s, e, xs[k], yy, ws[k], ws[k] - f->ml - f->mr, fh);
-        }
-        y += rh;
-        if(i < n) y += gap_r;
-    }
-    free(it);
-    return y - cy;
+    static const GridCb cb = { collect_items, grid_res, grid_measure, grid_item_width, grid_layout_item };
+    return grid_layout(e, cx, cy, cw, extent, &cb);
 }
 
 /* ----------------------------------------------------------------- tabela */
@@ -1526,6 +1459,17 @@ static void layout_box(Node* e, i32 x, i32 y, i32 cbw, i32 forced_w, i32 forced_
     /* contexto de floats proprio */
     FCtx own_fc; FCtx* saved_fc = FC; int has_fc = 0;
     if(!intrinsic && !replaced && (!FC || makes_bfc(e))){ memset(&own_fc, 0, sizeof own_fc); FC = &own_fc; has_fc = 1; }
+    {
+        i32 dh = -1;
+        if(forced_h >= 0) dh = forced_h - vpad;
+        else if(s->height.kind == L_VAL && !s->height.pct) dh = s->height.px - (s->box_border ? vpad : 0);
+        else if(s->height.kind == L_VAL && s->height.pct){
+            i32 ph = (dom_is(e, "html") || !e->parent) ? VH : definite_h(e->parent, 0);
+            if(ph >= 0) dh = len_res(s->height, ph) - (s->box_border ? vpad : 0);
+        } else if(!replaced && s->aspect && cw > 0 && cw < BIG / 2) dh = (i32)((i64)cw * 1000 / s->aspect);
+        if(dh < 0 && dh != -1) dh = 0;
+        e->defh = dh; e->defh_gen = lgen;
+    }
     if(replaced){ ch = rh; emit_replaced(e, cx, cy, cw, ch); extent = rw; }
     else switch(s->display){
         case D_FLEX: case D_INLINE_FLEX: ch = layout_flex(e, cx, cy, cw, &extent); break;
@@ -1544,6 +1488,12 @@ static void layout_box(Node* e, i32 x, i32 y, i32 cbw, i32 forced_w, i32 forced_
     if(s->display == D_LIST_ITEM) list_marker(e, cx, cy);
     if(!replaced && s->height.kind == L_VAL && !s->height.pct){
         ch = s->height.px - (s->box_border ? vpad : 0);
+    } else if(!replaced && s->height.kind == L_VAL && s->height.pct && definite_h(e, 0) >= 0){
+        ch = definite_h(e, 0);                      /* height: N% de um bloco com altura definida */
+    } else if(!replaced && s->aspect && cw > 0 && cw < BIG / 2){
+        /* aspect-ratio: altura pela largura (o conteudo maior ainda cresce a caixa) */
+        i32 ah = (i32)((i64)(s->box_border ? cw + hpad : cw) * 1000 / s->aspect) - (s->box_border ? vpad : 0);
+        if(ch < ah) ch = ah;
     }
     if(s->min_h.kind == L_VAL && !s->min_h.pct){ i32 m = s->min_h.px - (s->box_border ? vpad : 0); if(ch < m) ch = m; }
     else if(s->min_h.kind == L_VAL && s->min_h.pct >= 10000 && s->display != D_INLINE && e->parent && e->parent->type == N_ELEM && dom_is(e->parent, "html")) { if(ch < VH - vpad) ch = VH - vpad; }

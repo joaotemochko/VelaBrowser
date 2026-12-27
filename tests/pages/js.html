@@ -1,0 +1,92 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Teste: compatibilidade JS</title>
+<style>
+body { font-family: sans-serif; margin: 14px; font-size: 13px; }
+#res { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 14px; }
+.ok { color: #127a2e; } .falha { color: #c0262d; font-weight: bold; }
+#sum { font-size: 16px; margin: 6px 0 10px; }
+</style></head><body>
+<div id="sum">rodando...</div>
+<div id="res"></div>
+<script>
+const R = [];
+const T = (nome, fn) => R.push([nome, fn]);
+// --- linguagem
+T('async/await', async () => (await Promise.resolve(2)) === 2);
+T('class fields/#private', () => { class A { #x = 1; y = 2; get x(){ return this.#x; } } return new A().x === 1; });
+T('optional chaining ?. / ??', () => ({a:null}).a?.b ?? true);
+T('Array.at / flatMap', () => [1,2,3].at(-1) === 3 && [[1],[2]].flatMap(x=>x).length === 2);
+T('Object.fromEntries', () => Object.fromEntries([['a',1]]).a === 1);
+T('structuredClone', () => structuredClone({a:[1]}).a[0] === 1);
+T('BigInt', () => (2n ** 64n).toString() === '18446744073709551616');
+T('WeakRef / FinalizationRegistry', () => typeof WeakRef === 'function' && typeof FinalizationRegistry === 'function');
+T('Intl.NumberFormat', () => new Intl.NumberFormat('pt-BR').format(1234.5).length > 0);
+T('Intl.DateTimeFormat', () => typeof new Intl.DateTimeFormat('pt-BR').format(new Date()) === 'string');
+T('Intl.PluralRules / RelativeTimeFormat', () => new Intl.PluralRules('en').select(1) === 'one' && typeof Intl.RelativeTimeFormat === 'function');
+T('toLocaleString', () => (1234.5).toLocaleString('en-US') === '1,234.5');
+T('Intl.Collator / localeCompare', () => ['b','a'].sort(new Intl.Collator().compare)[0] === 'a');
+T('Intl.Segmenter', () => typeof Intl.Segmenter === 'function');
+// --- web
+T('URL(rel, base)', () => new URL('/x/y.svg', 'https://a.com/p/q.js').href === 'https://a.com/x/y.svg');
+T('URL com base de esquema qualquer (webpack)', () => new URL('/static/a.svg', 'x:/').href === 'x:/static/a.svg' && new URL('b/c', 'x:/a/').pathname === '/a/b/c');
+T('URLSearchParams', () => new URLSearchParams('a=1&b=2').get('b') === '2');
+T('TextEncoder/Decoder', () => new TextDecoder().decode(new TextEncoder().encode('çã')) === 'çã');
+T('crypto.getRandomValues', () => crypto.getRandomValues(new Uint8Array(4)).length === 4);
+T('crypto.randomUUID', () => /^[0-9a-f-]{36}$/.test(crypto.randomUUID()));
+T('AbortController', () => { const c = new AbortController(); c.abort(); return c.signal.aborted; });
+T('queueMicrotask', () => typeof queueMicrotask === 'function');
+T('requestAnimationFrame', () => typeof requestAnimationFrame === 'function');
+T('requestIdleCallback', () => typeof requestIdleCallback === 'function');
+T('localStorage', () => { localStorage.setItem('k', 'v'); return localStorage.getItem('k') === 'v'; });
+T('matchMedia', () => typeof matchMedia('(min-width: 1px)').matches === 'boolean');
+T('MutationObserver', () => typeof MutationObserver === 'function');
+T('IntersectionObserver', () => typeof IntersectionObserver === 'function');
+T('ResizeObserver', () => typeof ResizeObserver === 'function');
+T('fetch + Response.json', async () => (await (await fetch('data.json')).json()).ok === true);
+T('Blob / FileReader', () => typeof Blob === 'function' && typeof FileReader === 'function');
+T('FormData', () => typeof FormData === 'function');
+T('Worker', () => typeof Worker === 'function');
+T('BroadcastChannel / MessageChannel', () => typeof MessageChannel === 'function');
+T('performance.now / mark', () => typeof performance.now() === 'number' && typeof performance.mark === 'function');
+T('history.pushState', () => typeof history.pushState === 'function');
+T('navigator.userAgent / languages', () => navigator.userAgent.length > 0 && Array.isArray(navigator.languages));
+// --- DOM
+T('querySelectorAll / closest', () => document.querySelector('#res').closest('body') === document.body);
+T('classList.toggle / dataset', () => { const d = document.createElement('div'); d.classList.toggle('x'); d.dataset.a = '1'; return d.className === 'x' && d.getAttribute('data-a') === '1'; });
+T('insertAdjacentHTML', () => { const d = document.createElement('div'); d.insertAdjacentHTML('beforeend', '<b>x</b>'); return d.firstChild.tagName === 'B'; });
+T('getBoundingClientRect', () => document.body.getBoundingClientRect().width > 0);
+T('getComputedStyle', () => getComputedStyle(document.body).display === 'block');
+T('template.content', () => { const t = document.createElement('template'); t.innerHTML = '<i>a</i>'; return t.content.firstChild.tagName === 'I'; });
+T('customElements + shadowRoot', () => { class X extends HTMLElement { constructor(){ super(); this.attachShadow({mode:'open'}).innerHTML = '<p>s</p>'; } } customElements.define('x-teste', X); const e = document.createElement('x-teste'); return !!e.shadowRoot && e.shadowRoot.querySelector('p') !== null; });
+T('CSSStyleSheet construivel', () => { const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'); return s.cssRules.length === 1; });
+T('adoptedStyleSheets', () => { const s = new CSSStyleSheet(); s.replaceSync('.adot{color:red}'); document.adoptedStyleSheets = [s]; return document.adoptedStyleSheets.length === 1; });
+T('element.animate (WAAPI)', () => typeof document.body.animate === 'function');
+T('CSS.supports', () => CSS.supports('display', 'grid'));
+T('document.fonts', () => !!document.fonts && typeof document.fonts.ready.then === 'function');
+T('Event / CustomEvent / dispatch', () => { let ok = false; const d = document.createElement('div'); d.addEventListener('e', ev => ok = ev.detail === 1); d.dispatchEvent(new CustomEvent('e', {detail: 1})); return ok; });
+T('import() dinamico', async () => (await import('./mod.js')).valor === 42);
+T('import de data: URL', async () => (await import('data:text/javascript,export const v = 7;')).v === 7);
+T('import.meta.url (modulo)', () => window.__meta_ok === true);
+</script>
+<script type="module">
+  window.__meta_ok = typeof import.meta.url === 'string' && import.meta.url.startsWith('http');
+</script>
+<script>
+(async () => {
+  await new Promise(r => setTimeout(r, 50));
+  let ok = 0; const box = document.getElementById('res');
+  for (const [nome, fn] of R) {
+    let v; try { v = await fn(); } catch (e) { v = 'erro: ' + (e && e.message || e); }
+    const pass = v === true;
+    if (pass) ok++;
+    const d = document.createElement('div');
+    d.className = pass ? 'ok' : 'falha';
+    d.textContent = (pass ? '✓ ' : '✗ ') + nome + (pass ? '' : ' — ' + String(v).slice(0, 60));
+    box.appendChild(d);
+    console.log((pass ? 'PASSOU ' : 'FALHOU ') + nome + (pass ? '' : ' :: ' + v));
+  }
+  document.getElementById('sum').textContent = ok + ' de ' + R.length + ' testes passaram';
+  console.log('RESUMO ' + ok + '/' + R.length);
+})();
+</script>
+</body></html>

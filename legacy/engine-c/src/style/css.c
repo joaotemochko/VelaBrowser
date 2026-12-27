@@ -27,7 +27,7 @@ enum {
     P_BORDER_STYLE, P_BORDER_TOP, P_BORDER_TOP_COLOR, P_BORDER_TOP_STYLE, P_BORDER_TOP_WIDTH, P_BORDER_WIDTH,
     P_BOTTOM, P_BOX_SHADOW, P_BOX_SIZING, P_CLEAR, P_CLIP, P_CLIP_PATH, P_COLOR, P_COLUMN_GAP, P_CONTENT,
     P_CURSOR, P_DISPLAY, P_FLEX, P_FLEX_BASIS, P_FLEX_DIRECTION, P_FLEX_FLOW, P_FLEX_GROW, P_FLEX_SHRINK,
-    P_FLEX_WRAP, P_FLOAT, P_FONT, P_FONT_FAMILY, P_FONT_SIZE, P_FONT_STYLE, P_FONT_WEIGHT, P_GAP,
+    P_FLEX_WRAP, P_FLOAT, P_FONT, P_FONT_FAMILY, P_FONT_SIZE, P_FONT_STYLE, P_FONT_WEIGHT, P_GAP, P_GRID,
     P_GRID_AREA, P_GRID_AUTO_COLUMNS, P_GRID_AUTO_FLOW, P_GRID_AUTO_ROWS, P_GRID_COLUMN, P_GRID_COLUMN_END,
     P_GRID_COLUMN_START, P_GRID_ROW, P_GRID_ROW_END, P_GRID_ROW_START, P_GRID_TEMPLATE,
     P_GRID_TEMPLATE_AREAS, P_GRID_TEMPLATE_COLUMNS, P_GRID_TEMPLATE_ROWS, P_HEIGHT, P_INSET,
@@ -55,7 +55,7 @@ static const char* const PROP_NAMES[] = {
     "border-style", "border-top", "border-top-color", "border-top-style", "border-top-width", "border-width",
     "bottom", "box-shadow", "box-sizing", "clear", "clip", "clip-path", "color", "column-gap", "content",
     "cursor", "display", "flex", "flex-basis", "flex-direction", "flex-flow", "flex-grow", "flex-shrink",
-    "flex-wrap", "float", "font", "font-family", "font-size", "font-style", "font-weight", "gap",
+    "flex-wrap", "float", "font", "font-family", "font-size", "font-style", "font-weight", "gap", "grid",
     "grid-area", "grid-auto-columns", "grid-auto-flow", "grid-auto-rows", "grid-column", "grid-column-end",
     "grid-column-start", "grid-row", "grid-row-end", "grid-row-start", "grid-template",
     "grid-template-areas", "grid-template-columns", "grid-template-rows", "height", "inset",
@@ -585,6 +585,7 @@ static int supports_decl(const char* s, int n){
     }
     return 1;
 }
+int css_supports(const char* s, int n){ return supports_ok(s, n); }
 static int supports_ok(const char* s, int n){
     while(n > 0 && is_ws((u8)*s)){ s++; n--; }
     while(n > 0 && is_ws((u8)s[n - 1])) n--;
@@ -1971,6 +1972,14 @@ static void apply_decl(Ctx* c, int prop, const char* v, int n){
         else if(str_istarts(v, "baseline")) a = AI_BASELINE;
         else if(str_istarts(v, "auto")) a = 255;
         if(prop == P_ALIGN_SELF) st->align_self = a; else st->align_items = a == 255 ? AI_STRETCH : a;
+        if(prop == P_PLACE_ITEMS){
+            const char* sp = memchr(v, ' ', (size_t)n);
+            const char* w = sp ? sp + 1 : v;
+            u8 j = AI_STRETCH;
+            if(str_istarts(w, "center")) j = AI_CENTER; else if(str_istarts(w, "start") || str_istarts(w, "flex-start")) j = AI_START;
+            else if(str_istarts(w, "end") || str_istarts(w, "flex-end")) j = AI_END;
+            st->justify_items = j;
+        }
         break; }
     case P_GAP:
         k = split_tokens(v, n, tok, tl, 2);
@@ -1979,11 +1988,90 @@ static void apply_decl(Ctx* c, int prop, const char* v, int n){
         break;
     case P_ROW_GAP: if(parse_len(c, v, n, &l)) st->gap_row = l; break;
     case P_COLUMN_GAP: if(parse_len(c, v, n, &l)) st->gap_col = l; break;
-    case P_GRID_TEMPLATE_COLUMNS: st->grid_cols = arena_strndup(c->ar, v, (size_t)n); break;
-    case P_GRID_COLUMN:
-        if(strstr(v, "-1") || str_icontains(v, "span 99")) st->grid_span = -1;
-        else if(str_icontains(v, "span ")) st->grid_span = (i16)atoi(str_icontains(v, "span ") + 5);
+    case P_ASPECT_RATIO: {
+        /* "16 / 9", "1.5", "auto 4 / 3" */
+        char* t = arena_strndup(c->ar, v, (size_t)n);
+        char* p = t; if(str_istarts(p, "auto")) p += 4;
+        while(*p == ' ') p++;
+        double a = strtod(p, &p), b = 1;
+        while(*p == ' ') p++;
+        if(*p == '/'){ p++; b = strtod(p, NULL); }
+        st->aspect = a > 0 && b > 0 && a / b < 60 ? (u16)(a / b * 1000 + 0.5) : 0;
+        break; }
+    case P_OBJECT_FIT:
+        st->object_fit = str_istarts(v, "cover") ? 1 : str_istarts(v, "contain") ? 2 : str_istarts(v, "none") ? 3 : str_istarts(v, "scale-down") ? 4 : 0;
         break;
+    case P_GRID_TEMPLATE_COLUMNS: st->grid_cols = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_TEMPLATE_ROWS: st->grid_rows = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_TEMPLATE_AREAS: st->grid_areas = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_AUTO_COLUMNS: st->grid_acols = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_AUTO_ROWS: st->grid_arows = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_AUTO_FLOW: {
+        char* t = arena_strndup(c->ar, v, (size_t)n);
+        st->grid_flow = (u8)((str_icontains(t, "column") ? 1 : 0) | (str_icontains(t, "dense") ? 2 : 0));
+        break; }
+    case P_GRID_TEMPLATE: case P_GRID: {
+        /* "linhas / colunas" ou areas: "\"a a\" 100px \"b b\" auto / 1fr 2fr" */
+        char* t = arena_strndup(c->ar, v, (size_t)n);
+        if(str_istarts(t, "none")){ st->grid_rows = st->grid_cols = st->grid_areas = NULL; break; }
+        if(prop == P_GRID && (str_icontains(t, "auto-flow"))) break;     /* forma de fluxo: rara */
+        char* sl = NULL; int q = 0;
+        for(char* p = t; *p; p++){ if(*p == '"' || *p == '\'') q = !q; else if(*p == '/' && !q){ sl = p; break; } }
+        if(sl){ *sl = 0; st->grid_cols = sl + 1; }
+        if(strchr(t, '"') || strchr(t, '\'')){
+            Buf areas = {0}, rowsz = {0};
+            for(char* p = t; *p;){
+                if(*p == '"' || *p == '\''){
+                    char qc = *p; char* e = strchr(p + 1, qc); if(!e) break;
+                    buf_put(&areas, p, (int)(e - p + 1)); buf_putc(&areas, ' ');
+                    p = e + 1;
+                    while(*p == ' ') p++;
+                    char* s0 = p; while(*p && *p != '"' && *p != '\'' && *p != '[') p++;
+                    int l = (int)(p - s0); while(l > 0 && s0[l - 1] == ' ') l--;
+                    if(l > 0){ buf_put(&rowsz, s0, l); buf_putc(&rowsz, ' '); } else buf_puts(&rowsz, "auto ");
+                } else p++;
+            }
+            st->grid_areas = arena_strdup(c->ar, buf_cstr(&areas));
+            st->grid_rows = arena_strdup(c->ar, buf_cstr(&rowsz));
+            buf_free(&areas); buf_free(&rowsz);
+        } else st->grid_rows = t;
+        break; }
+    case P_GRID_COLUMN: st->grid_cs = arena_strndup(c->ar, v, (size_t)n); st->grid_ce = NULL; break;
+    case P_GRID_COLUMN_START: st->grid_cs = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_COLUMN_END: st->grid_ce = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_ROW: st->grid_rs = arena_strndup(c->ar, v, (size_t)n); st->grid_re = NULL; break;
+    case P_GRID_ROW_START: st->grid_rs = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_ROW_END: st->grid_re = arena_strndup(c->ar, v, (size_t)n); break;
+    case P_GRID_AREA: {
+        /* "nome" ou "linha-ini / coluna-ini / linha-fim / coluna-fim" */
+        char* t = arena_strndup(c->ar, v, (size_t)n);
+        if(!strchr(t, '/')){ st->grid_area = t; st->grid_cs = st->grid_rs = st->grid_ce = st->grid_re = NULL; break; }
+        char* part[4] = { 0 }; int np = 0;
+        for(char* p = t; p && np < 4; ){ part[np++] = p; p = strchr(p, '/'); if(p) *p++ = 0; }
+        st->grid_area = NULL;
+        Buf r = {0}, cc = {0};
+        buf_puts(&r, part[0]); if(np > 2){ buf_puts(&r, " / "); buf_puts(&r, part[2]); }
+        if(np > 1){ buf_puts(&cc, part[1]); if(np > 3){ buf_puts(&cc, " / "); buf_puts(&cc, part[3]); } }
+        st->grid_rs = arena_strdup(c->ar, buf_cstr(&r)); st->grid_cs = np > 1 ? arena_strdup(c->ar, buf_cstr(&cc)) : NULL;
+        st->grid_re = st->grid_ce = NULL;
+        buf_free(&r); buf_free(&cc);
+        break; }
+    case P_JUSTIFY_ITEMS: case P_JUSTIFY_SELF: case P_PLACE_SELF: {
+        const char* w = v;
+        if(prop == P_PLACE_SELF){ /* place-self: <align> [<justify>] */
+            u8 a = AI_STRETCH;
+            if(str_istarts(v, "center")) a = AI_CENTER; else if(str_istarts(v, "start") || str_istarts(v, "flex-start")) a = AI_START;
+            else if(str_istarts(v, "end") || str_istarts(v, "flex-end")) a = AI_END; else if(str_istarts(v, "auto")) a = 255;
+            st->align_self = a;
+            const char* sp = memchr(v, ' ', (size_t)n); if(sp) w = sp + 1;
+        }
+        u8 j = AI_STRETCH;
+        if(str_istarts(w, "center")) j = AI_CENTER;
+        else if(str_istarts(w, "start") || str_istarts(w, "flex-start") || str_istarts(w, "left") || str_istarts(w, "self-start")) j = AI_START;
+        else if(str_istarts(w, "end") || str_istarts(w, "flex-end") || str_istarts(w, "right") || str_istarts(w, "self-end")) j = AI_END;
+        else if(str_istarts(w, "auto") || str_istarts(w, "normal")) j = prop == P_JUSTIFY_ITEMS ? AI_STRETCH : 255;
+        if(prop == P_JUSTIFY_ITEMS) st->justify_items = j; else st->justify_self = j;
+        break; }
     case P_ORDER: st->order = (i16)atoi(v); break;
     case P_Z_INDEX: st->z_index = (i16)atoi(v); break;
     case P_OPACITY: { int j = 0; i32 num; if(parse_num(v, n, &j, &num)){ if(j < n && v[j] == '%') num /= 100; st->opacity = (i16)clamp255(num * 255 / 1000); } break; }
@@ -2135,6 +2223,7 @@ static const Style* initial_style(void){
         ua_initial.opacity = 255;
         ua_initial.flex_shrink = 100;
         ua_initial.align_self = 255;
+        ua_initial.justify_self = 255;
         for(int k = 0; k < 4; k++){ ua_initial.margin[k] = len_px(0); ua_initial.padding[k] = len_px(0); ua_initial.border_c[k] = CUR_COLOR; }
         ua_initial.min_w.kind = L_AUTO; ua_initial.min_h.kind = L_AUTO;   /* auto: min-content em itens flex */
         ua_initial.max_w.kind = L_NONE; ua_initial.max_h.kind = L_NONE;

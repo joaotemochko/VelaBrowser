@@ -3,16 +3,18 @@
 ## Camadas
 
 ```
-┌──────────────────────────── interface (UI) ─────────────────────────────┐
-│  barra, abas, painel do Shield            legacy/engine-c/src/ui (C)    │
-├──────────────────────────── motor ──────────────────────────────────────┤
-│  rede · TLS · DOM · CSS · layout · pintura · fontes · JS (QuickJS)       │
-│  hoje: legacy/engine-c (C)        →  futuro: crates/vela-* (Rust)       │
+┌──────────────────────────── navegador ──────────────────────────────────┐
+│  janela, abas, barra, sessão, histórico      apps/vela (winit+softbuffer)│
+├──────────────────────────── motor (Rust) ───────────────────────────────┤
+│  DOM · CSS · layout (+grid) · pintura · fontes · imagens/SVG · pool de rede │
+│  crates/vela-engine            JS: QuickJS (o único C) via FFI          │
+├──────────────────────────── rede ───────────────────────────────────────┤
+│  vela-net: HTTP/1.1 + TLS 1.3 (rustls), Shield e cookies em todo pedido  │
 ├──────────────────────────── núcleo Rust (no_std + alloc) ───────────────┤
 │  vela-cookies   vela-shield   vela-tabs   vela-vault   vela-url         │
-│        ▲ API C: crates/vela-ffi (libvela_core.a + vela_core.h)          │
+│        ▲ API C: crates/vela-ffi (libvela_core.a) para o motor C do Pulsar │
 ├──────────────────────────── plataforma ─────────────────────────────────┤
-│  vela-platform:  Pulsar (syscalls)  │  Linux (std)  │  Windows (std+DPAPI) │
+│  vela-platform:  Pulsar (syscalls)  │  Linux (std)  │  Windows (std+TPM/DPAPI) │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -28,20 +30,29 @@ Regras:
   entrega numa estrutura que se apaga sozinha. Pela API C, o segredo volta por
   `vela_secret_free`.
 
-## Fluxo de um pedido (motor C atual)
+## Fluxo de uma página
 
 ```
-main.c  load(url)
-  └─ vela_shield_clean_url      tira utm_*/fbclid/gclid
-  └─ req_new                    guarda o documento de topo (req->top) e o tipo (req->rtype)
-net.c   job_start               (também a cada redirecionamento)
-  ├─ vela_shield_check          rastreador? -> falha "Bloqueado pelo Vela Shield"
-  ├─ vela_cookies_get           Cookie: ... (decifrado só aqui) -> vela_secret_free
-  └─ ... TCP/TLS ...
-        job_finish
-          └─ vela_cookies_set   para cada Set-Cookie (cifrado ao entrar no pote)
-js.c    document.cookie         vela_cookies_get(..., VELA_ACCESS_SCRIPT) (sem HttpOnly)
+apps/vela    Tab::load(url)
+  ├─ vela_shield::clean_url     tira utm_*/fbclid/gclid
+  └─ net::fetch (pool de 8 threads; a entrega volta à thread principal)
+vela-net     Client::fetch      (também a cada redirecionamento)
+  ├─ Shield                     rastreador? -> erro "bloqueado pelo Shield", sem conexão
+  ├─ pote de cookies            Cookie: ... decifrado só aqui, num buffer que se apaga
+  └─ TLS 1.3 (rustls) ...       Set-Cookie: cifrado ao entrar no pote
+apps/vela    html_done
+  ├─ dom::parse_html            -> folhas (<link>) pedidas em paralelo
+  ├─ Js::new (QuickJS)          -> scripts pré-baixados em paralelo
+  ├─ imagens / fontes           decodificadas nos workers (image, resvg, woff)
+  ├─ primeira pintura           css::style_doc -> layout::layout_doc -> paint::paint
+  └─ scripts, um por volta do laço; depois DOMContentLoaded/load e timers
+document.cookie               Host::cookie -> pote com Access::Script (nunca HttpOnly)
 ```
+
+O motor roda numa thread só (DOM em `Rc<RefCell<Doc>>`); só downloads e
+decodificação vão para o pool. O JS fala com o navegador pelo trait
+`js::Host`, cujas chamadas só mexem em células curtas (navegação pedida,
+rolagem, título); a aplicação trata tudo no laço, nunca no meio de um script.
 
 ## Abas
 
@@ -58,16 +69,29 @@ Nunca são descartadas: a aba ativa, as fixadas, as que tocam áudio e as que t�
 formulário preenchido e não enviado. Ao restaurar uma sessão, todas as abas voltam
 descartadas e só a ativa carrega.
 
-**Pré-requisito no motor:** trocar os globais de `main.c` (`doc`, `shown`,
-`hist`, `scroll_y`, fila de scripts) por uma `struct Page` por aba. Esse é o
-primeiro item da fase 1 do [roteiro](ROADMAP.md).
+**Como o navegador guarda as abas** (`apps/vela/src/page.rs`): cada `Tab` é
+dona da sua página viva: DOM, runtime QuickJS próprio, conjunto de imagens,
+folhas, fila de scripts, histórico e rolagem. Nada é copiado ao trocar de aba;
+o estilo e o layout são refeitos para a nova (uns poucos ms). Regras:
+
+- as entregas da rede vão para a caixa de entrada da aba dona (`Delivery`); só
+  a aba ativa as processa, então uma aba em segundo plano fica congelada e
+  continua de onde parou ao voltar (inclusive HTML que chegou com ela atrás);
+- gerações de página e de navegação descartam entregas atrasadas;
+- cada aba é um `Owner` do pool: navegar cancela o que ela ainda tinha na fila;
+- nunca se troca de aba durante um script: `window.open`, `target=_blank` e
+  `Ctrl+clique` passam pela navegação pendente, tratada no laço.
+
+A sessão (abas abertas) é gravada cifrada no perfil ao fechar e volta com
+restauração preguiçosa: só a aba ativa carrega.
 
 ## Portabilidade
 
 | | Pulsar OS | Linux | Windows |
 |---|---|---|---|
-| Núcleo Rust | `cargo pulsar` (`x86_64-unknown-none`, sem SSE) | `cargo build` | `cargo build` (MSVC) |
-| Motor C | `make` + SDK do Pulsar | precisa de um backend de janela/sockets | idem |
+| Navegador Rust (`apps/vela`) | quando houver `std` no Pulsar ([ROADMAP](ROADMAP.md)) | `cargo build -p vela` (X11/Wayland) | alvo `x86_64-pc-windows-gnu` (o QuickJS precisa de GCC), um `.exe` só |
+| Núcleo Rust | `cargo pulsar` (`x86_64-unknown-none`, sem SSE) | `cargo build` | `cargo build` |
+| Motor C (legado) | `make` + SDK do Pulsar | `Makefile.host` + SDL2 | `Makefile.host` + SDL2 (MinGW) |
 | Chave mestra | efêmera (até existir o cofre no kernel) | `master.key` 0600 | `master.key` via TPM + DPAPI |
 
 O núcleo exige do Pulsar apenas `malloc`, `free`, `sys_time_ms`, `sys_rtc`,

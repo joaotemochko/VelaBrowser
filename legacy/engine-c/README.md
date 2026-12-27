@@ -1,11 +1,18 @@
 # Motor C legado do Vela (Pulsar OS)
 
-> Este é o motor original, em C. Ele continua funcionando no Pulsar enquanto
-> é portado para Rust módulo a módulo (ver [docs/ROADMAP.md](../../docs/ROADMAP.md)).
-> Cookies e bloqueio de rastreadores já passaram para o núcleo Rust
-> ([vela_core.h](../../crates/vela-ffi/include/vela_core.h)).
+> Este é o motor original, em C. **No Linux e no Windows ele foi substituído
+> pelo navegador em Rust** (`apps/vela` + `crates/vela-engine`, porte completo
+> deste código). Ele continua aqui porque é o motor do Pulsar OS até o
+> navegador Rust rodar lá (ver [docs/ROADMAP.md](../../docs/ROADMAP.md)).
+> As dependências dele baixam com `scripts/fetch-deps.ps1 -Legacy`
+> (ou `fetch-deps.sh --legacy`).
 
-Compilar: `make PULSAR_SDK=...` (o alvo `core` chama `cargo pulsar` para gerar o núcleo Rust).
+Compilar:
+- **Pulsar OS**: `make PULSAR_SDK=...` (o alvo `core` chama `cargo pulsar` para gerar o núcleo Rust).
+- **Windows / Linux**: `scripts/build.ps1` ou `scripts/build.sh` na raiz (usam o `Makefile.host`).
+  A pasta [host/](host/) implementa a API do Pulsar (`pulsar.h`: janela, framebuffer,
+  teclas evdev, sockets, futex, threads) sobre SDL2 e o sistema operacional, e as
+  fontes embutidas vêm das fontes do sistema. O motor é o mesmo código nos três SOs.
 As dependências externas estão em [third_party/](third_party/README.md).
 
 O kernel oferece só sockets TCP/UDP e bytes aleatórios (`GETRANDOM`); todo o

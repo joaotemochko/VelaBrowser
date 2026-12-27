@@ -91,6 +91,25 @@ void     vela_shield_set_site(const char* site, int enabled);
 /* URL sem utm_*, fbclid, gclid...; NULL se nada mudou (vela_secret_free) */
 char*    vela_shield_clean_url(const char* url);
 
+/* ------------------------------------------------------------------ abas */
+/* Politica das abas (crates/vela-tabs): o motor guarda as paginas, o nucleo
+ * decide quem fica ativa e quando congelar/descartar por memoria. Toda
+ * chamada enfileira acoes; retire-as com vela_tabs_poll. */
+enum { VELA_TAB_FREEZE = 1, VELA_TAB_THAW = 2, VELA_TAB_DISCARD = 3, VELA_TAB_RESTORE = 4 };
+enum { VELA_TABF_LOADING = 1, VELA_TABF_AUDIBLE = 2, VELA_TABF_FORM_DIRTY = 4, VELA_TABF_PINNED = 8 };
+uint32_t vela_tabs_open(int background, uint64_t now_ms);
+void     vela_tabs_activate(uint32_t id, uint64_t now_ms);
+uint32_t vela_tabs_close(uint32_t id, uint64_t now_ms);   /* devolve a nova ativa (0 = nenhuma) */
+uint32_t vela_tabs_active(void);
+int      vela_tabs_count(void);
+int      vela_tabs_index(uint32_t id);                    /* posicao na barra, -1 se nao existe */
+uint32_t vela_tabs_at(int index);
+void     vela_tabs_set_info(uint32_t id, uint64_t mem_bytes, int flags);
+void     vela_tabs_restored(uint32_t id);
+void     vela_tabs_tick(uint64_t now_ms, int memory_pressure);
+int64_t  vela_tabs_timer_ms(uint32_t id);                 /* 0 livre, >0 intervalo minimo, -1 pausado */
+int      vela_tabs_poll(uint32_t* id, int* action);       /* 1 = ha acao */
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Teste: CSS Grid</title>
+<style>
+body { font-family: sans-serif; margin: 16px; background: #fafafa; }
+h2 { font-size: 15px; margin: 18px 0 6px; color: #444; }
+.g > div { background: #4a7bd6; color: white; padding: 8px; font-size: 13px; border-radius: 4px; }
+/* 1) areas nomeadas: cabecalho, lateral, conteudo, rodape */
+.areas { display: grid; gap: 8px; grid-template-columns: 160px 1fr 1fr;
+  grid-template-areas: "cab cab cab" "lat main main" "pe pe pe"; }
+.areas .cab { grid-area: cab; background: #d64a4a; } .areas .lat { grid-area: lat; background: #3a9d5d; }
+.areas .main { grid-area: main; height: 70px; } .areas .pe { grid-area: pe; background: #8a5ad6; }
+/* 2) span e linhas numeradas, como a BBC: manchete larga + colunas */
+.news { display: grid; grid-template-columns: repeat(12, 1fr); gap: 8px; }
+.news .big { grid-column: 1 / span 6; grid-row: span 2; height: 120px; background: #d68a2a; }
+.news .s { grid-column: span 3; }
+.news .wide { grid-column: 7 / -1; background: #2a8ad6; }
+/* 3) cartoes: repeat(auto-fill, minmax(150px, 1fr)) */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+/* 4) alinhamento e colunas por conteudo */
+.al { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; justify-items: start; background: #eee; padding: 6px; }
+.al .tall { height: 60px; }
+/* 5) fluxo por colunas */
+.col { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, 30px); gap: 6px; }
+</style></head><body>
+<h2>1) grid-template-areas</h2>
+<div class="g areas"><div class="cab">cabecalho</div><div class="lat">lateral</div><div class="main">conteudo (2 colunas)</div><div class="pe">rodape</div></div>
+<h2>2) span / linhas numeradas (manchete 6 colunas x 2 linhas)</h2>
+<div class="g news"><div class="big">manchete</div><div class="s">a</div><div class="s">b</div><div class="s">c</div><div class="s">d</div><div class="wide">7 / -1</div></div>
+<h2>3) repeat(auto-fill, minmax(150px, 1fr))</h2>
+<div class="g cards"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div></div>
+<h2>4) auto 1fr auto, align-items: center, justify-items: start</h2>
+<div class="g al"><div>auto</div><div class="tall">1fr (alto)</div><div>fim</div></div>
+<h2>5) grid-auto-flow: column</h2>
+<div class="g col"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div>
+</body></html>

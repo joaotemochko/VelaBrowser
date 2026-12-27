@@ -116,6 +116,8 @@ pub struct Client {
     per_host: Mutex<HashMap<String, usize>>,
     slot_free: Condvar,
     idle: Mutex<Vec<Idle>>,
+    /// Pedidos recusados pelo Shield desde o inicio.
+    pub blocked: std::sync::atomic::AtomicU64,
 }
 
 /// Vaga de conexao num host; devolvida ao sair de escopo.
@@ -166,6 +168,7 @@ impl Client {
             per_host: Mutex::new(HashMap::new()),
             slot_free: Condvar::new(),
             idle: Mutex::new(Vec::new()),
+            blocked: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -200,6 +203,7 @@ impl Client {
                 (Some(t), _) => Url::parse(t).unwrap_or_else(|_| url.clone()),
             };
             if let Decision::Block(rule) = self.shield_decision(&url, &raw, &top.host, req.rtype) {
+                self.blocked.fetch_add(1, Ordering::Relaxed);
                 return Err(NetError::Blocked(rule));
             }
             let access =
@@ -393,15 +397,29 @@ impl Client {
     }
 }
 
-fn default_user_agent() -> String {
-    let os = if cfg!(windows) {
-        "Windows NT 10.0; Win64; x64"
-    } else if cfg!(target_os = "linux") {
-        "X11; Linux x86_64"
+/// Versao do Chrome anunciada (motor compativel com o que os sites esperam
+/// de um navegador Chromium atual).
+pub const CHROME_MAJOR: u32 = 142;
+
+/// `navigator.platform` coerente com o User-Agent.
+pub fn ua_platform() -> &'static str {
+    if cfg!(windows) {
+        "Win32"
     } else {
-        "Pulsar OS"
-    };
-    format!("Mozilla/5.0 ({os}) AppleWebKit/537.36 (KHTML, like Gecko) Vela/{} Safari/537.36", env!("CARGO_PKG_VERSION"))
+        "Linux x86_64"
+    }
+}
+
+/// User-Agent no formato do Chrome (como Edge, Brave, Vivaldi): sites que
+/// nao reconhecem o navegador servem versoes simplificadas ou quebradas, e
+/// um UA igual ao da maioria ainda reduz a impressao digital do usuario.
+/// O Pulsar OS se apresenta como Linux pelo mesmo motivo.
+pub fn default_user_agent() -> String {
+    let os = if cfg!(windows) { "Windows NT 10.0; Win64; x64" } else { "X11; Linux x86_64" };
+    format!(
+        "Mozilla/5.0 ({os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36 Vela/{}",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn io_err(e: io::Error, tls: bool) -> NetError {

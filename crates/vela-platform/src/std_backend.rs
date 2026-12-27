@@ -62,7 +62,7 @@ impl ProfileKeyStore {
         Self {
             path: profile_dir.join("master.key"),
             quarantined: std::sync::Mutex::new(None),
-            tpm_key_name: String::from("Vela-Master-Wrap-v1"),
+            tpm_key_name: String::from(DEFAULT_TPM_KEY),
             use_tpm: std::env::var_os("VELA_NO_TPM").is_none(),
         }
     }
@@ -96,8 +96,13 @@ impl ProfileKeyStore {
     /// Apaga o perfil da chave: arquivo e chave do TPM ("esquecer este perfil").
     pub fn forget(&self) {
         let _ = fs::remove_file(&self.path);
+        // A chave padrao do TPM e compartilhada por todos os perfis deste
+        // usuario: apaga-la tornaria os outros perfis ilegiveis. So chaves
+        // proprias (testes) sao apagadas.
         #[cfg(windows)]
-        tpm::delete(&self.tpm_key_name);
+        if self.tpm_key_name != DEFAULT_TPM_KEY {
+            tpm::delete(&self.tpm_key_name);
+        }
     }
 
     /// Como a chave esta protegida hoje (para o painel de seguranca).
@@ -186,6 +191,10 @@ fn key_check(k: &[u8]) -> [u8; CHECK_LEN] {
 }
 
 const CHECK_LEN: usize = 16;
+
+/// Chave RSA do Vela no TPM do usuario (uma por usuario, embrulha a chave
+/// mestra de cada perfil).
+pub const DEFAULT_TPM_KEY: &str = "Vela-Master-Wrap-v1";
 
 const MAGIC_V1: &[u8; 8] = b"VELAKEY1";
 /// v2: `VELAKEY2` · flags · DPAPI( [verificacao(16)] · chave ou TPM(chave) )
@@ -476,6 +485,22 @@ mod tests {
 
         pc_a.forget();
         pc_b.forget();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Regressao: `forget()` de um perfil nao pode apagar a chave do TPM que
+    /// e de todos os perfis do usuario (isso bloqueava o perfil real).
+    #[cfg(windows)]
+    #[test]
+    fn forget_keeps_shared_tpm_key() {
+        let Some(w) = tpm::wrap(DEFAULT_TPM_KEY, b"vela-teste") else {
+            eprintln!("sem TPM: teste pulado");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("vela-forget-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        ProfileKeyStore::new(&dir).forget();
+        assert_eq!(&tpm::unwrap(DEFAULT_TPM_KEY, &w).expect("a chave compartilhada continua no TPM")[..], b"vela-teste");
         let _ = fs::remove_dir_all(&dir);
     }
 
