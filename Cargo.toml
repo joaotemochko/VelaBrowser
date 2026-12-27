@@ -9,6 +9,8 @@ members = [
     "crates/vela-tabs",
     "crates/vela-net",
     "crates/vela-ffi",
+    "crates/vela-engine",
+    "apps/vela",
     "apps/vela-tool",
 ]
 
@@ -24,6 +26,7 @@ vela-url      = { path = "crates/vela-url" }
 vela-vault    = { path = "crates/vela-vault", default-features = false }
 vela-cookies  = { path = "crates/vela-cookies", default-features = false }
 vela-shield   = { path = "crates/vela-shield" }
+vela-tabs     = { path = "crates/vela-tabs" }
 vela-net      = { path = "crates/vela-net" }
 
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }

@@ -1,0 +1,33 @@
+[package]
+name = "vela"
+description = "Vela: o navegador (janela, abas e carga das paginas), todo em Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "vela"
+path = "src/main.rs"
+
+[dependencies]
+vela-engine = { path = "../../crates/vela-engine" }
+vela-net = { workspace = true }
+vela-platform = { workspace = true, features = ["std"] }
+vela-vault = { workspace = true, features = ["std"] }
+vela-cookies = { workspace = true, features = ["std"] }
+vela-shield = { workspace = true }
+vela-tabs = { workspace = true }
+vela-url = { workspace = true }
+zeroize = { workspace = true, features = ["std"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+arboard = { version = "3", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
